@@ -274,13 +274,13 @@ static String ota_make_signed_payload(const ota_offer_pkt_t &pkt) {
   return payload;
 }
 
+// The offer carries an expiry time, signed with the rest, but the station has no
+// clock to hold it against. Compared with time(), the uptime in milliseconds, every
+// offer counted as expired once the station had been up for more than about 20.7
+// days, until the counter wrapped at 49.7 days: OTA_ERR_SIGNATURE on every attempt.
+// A replayed offer is useless anyway, the signature covers the nonce of this
+// session, so the field is only carried along.
 static bool ota_verify_manifest_signature(const ota_offer_pkt_t &pkt) {
-  const uint32_t now_ts = (uint32_t)time();
-  if(pkt.expires && now_ts && now_ts > pkt.expires) {
-    log_w("OTA manifest expired\r\n");
-    return false;
-  }
-
   ota_sha256_ctx_t ctx = {};
   uint8_t digest[32] = {0};
   const String payload = ota_make_signed_payload(pkt);
