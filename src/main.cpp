@@ -18,6 +18,7 @@
 #include "scheduler.h"
 #include "fanet_sched.h"
 #include "selftest.h"
+#include "fmt.h"
 
 #ifndef BREEZEDUDE_DEVELOP_MODE
 #define BREEZEDUDE_DEVELOP_MODE 0
@@ -160,7 +161,7 @@ void setup(){
   // Init radio only after validating mandatory settings.
   if(settings_ok){
     if(radio_init()){
-      radio_phy->setPacketSentAction(set_fanet_send_flag);
+      radio_phy->setIrqAction(set_fanet_send_flag);
       ota_lora_begin();
       radio_sleep(); // radio_phy->sleep();
     } else {
@@ -176,7 +177,7 @@ void setup(){
     if(settings.altitude > -1){
       // Testation (1234m)
       const size_t len = strlen(settings.station_name);
-      snprintf(settings.station_name + len, sizeof(settings.station_name) - len,
+      bd_snprintf(settings.station_name + len, sizeof(settings.station_name) - len,
                " (%dm)", (int)settings.altitude);
     }
 

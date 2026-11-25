@@ -30,11 +30,13 @@ REM The firmware source uses quoted includes ("tools.h" etc), which resolve
 REM relative to the including file first - so it is copied next to the stubs.
 copy /Y "%HERE%..\..\..\src\status.cpp" "%WORK%\status.cpp" >nul
 copy /Y "%HERE%..\..\..\src\status.h"   "%WORK%\status.h"   >nul
+copy /Y "%HERE%..\..\..\src\fmt.cpp" "%WORK%\fmt.cpp" >nul
+copy /Y "%HERE%..\..\..\src\fmt.h"   "%WORK%\fmt.h"   >nul
 copy /Y "%HERE%stubs\*.h"                      "%WORK%\"                  >nul
 copy /Y "%HERE%test_status.cpp"         "%WORK%\"                  >nul
 
 pushd "%WORK%"
-cl /nologo /EHsc /W3 /std:c++17 /I. /DVERSION=\"1.2.0\" test_status.cpp /Fe:test_status.exe >nul
+cl /nologo /EHsc /W3 /std:c++17 /I. /DVERSION=\"1.2.0\" test_status.cpp fmt.cpp /Fe:test_status.exe >nul
 if errorlevel 1 (
   echo COMPILE FAILED
   popd

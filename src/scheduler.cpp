@@ -85,7 +85,7 @@ static TxAttemptResult start_lbt_transmit(const uint8_t *data, size_t len) {
   dis_rx_sleep();
   // Arm TX-done callback here (not in dis_rx_sleep) to avoid re-arming DIO1
   // while the radio is in the sleep path, which causes spurious IRQ on LLCC68.
-  radio_phy->setPacketSentAction(set_fanet_send_flag);
+  radio_phy->setIrqAction(set_fanet_send_flag);
   if(settings.lora_lbt && !lbt_channel_free()) {
     radio_sleep();
     return TX_ATTEMPT_DEFERRED_LBT;

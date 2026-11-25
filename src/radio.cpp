@@ -193,12 +193,12 @@ void dis_rx_sleep(){
   }
   radio_phy->standby();
   rx_armed = false;
-  // NOTE: setPacketSentAction() is NOT called here. Calling it here re-arms
+  // NOTE: setIrqAction() is NOT called here. Calling it here re-arms
   // the DIO1 MCU interrupt right before sleep(), which is the root cause of
   // the 6mA drain bug: a pending LLCC68 IRQ fires immediately after attach,
   // setting transmittedFlag, causing finishTransmit() to wake the radio from
   // sleep, then radio_sleep() with stale batt_perc puts it back in RX.
-  // setPacketSentAction() is instead called in each TX path just before
+  // setIrqAction() is instead called in each TX path just before
   // startTransmit(), where the interrupt is actually needed.
 }
 
@@ -451,7 +451,7 @@ bool fanet_forward_check() {
   }
   // Arm TX-done callback just before transmit (not in dis_rx_sleep, to avoid
   // spurious interrupt while the radio is being put to PHY sleep).
-  radio_phy->setPacketSentAction(set_fanet_send_flag);
+  radio_phy->setIrqAction(set_fanet_send_flag);
   radio_prepare_tx();
   const int forward_len = fwd->len;
   int state = radio_phy->startTransmit(fwd->data, forward_len);
@@ -508,6 +508,22 @@ void radio_prepare_tx(){
   radio_tx_params_dirty = false;
 }
 
+uint32_t radio_freq_hz(){
+  return (uint32_t)lroundf(settings.lora_freq * 1000.0f) * 1000u;
+}
+
+ConfigLoRa_t radio_fanet_config(){
+  ConfigLoRa_t cfg;
+  cfg.frequency = radio_freq_hz();
+  cfg.bandwidth = (uint32_t)settings.lora_bw * 1000u;
+  cfg.spreadingFactor = (uint8_t)settings.lora_sf;
+  cfg.codingRate = (uint8_t)settings.lora_cr;
+  cfg.syncWord = LORA_SYNCWORD;
+  cfg.power = 10;          // the real TX power follows in radio_apply_tx_params()
+  cfg.preambleLength = 12;
+  return cfg;
+}
+
 bool radio_init(){
   if(state.skip_lora){return false;}
 
@@ -517,7 +533,7 @@ bool radio_init(){
   }
 
   #if BREEZEDUDE_RADIO_SX1276
-  if(radio_sx1276.begin(settings.lora_freq, settings.lora_bw, settings.lora_sf, settings.lora_cr, LORA_SYNCWORD, 10, 12, 0) == RADIOLIB_ERR_NONE){
+  if(radio_sx1276.begin(radio_fanet_config()) == RADIOLIB_ERR_NONE){
     radio_phy = (PhysicalLayer*)&radio_sx1276;
     log_i("Radio: LoRa SX1276\r\n");
     lora_module = LORA_SX1276;
@@ -526,7 +542,7 @@ bool radio_init(){
   #endif
 
   #if BREEZEDUDE_RADIO_LLCC68
-  const int llcc68_state = radio_llcc68.begin(settings.lora_freq, settings.lora_bw, settings.lora_sf, settings.lora_cr, LORA_SYNCWORD, 10, 12);
+  const int llcc68_state = radio_llcc68.begin(radio_fanet_config());
   if(llcc68_state == RADIOLIB_ERR_NONE){
     radio_phy = (PhysicalLayer*)&radio_llcc68;
     log_i("Radio: LoRa LLCC68\r\n");
@@ -539,7 +555,7 @@ bool radio_init(){
   #endif
 
   #if BREEZEDUDE_RADIO_SX1262
-  if(radio_sx1262.begin(settings.lora_freq, settings.lora_bw, settings.lora_sf, settings.lora_cr, LORA_SYNCWORD, 10, 12) == RADIOLIB_ERR_NONE){
+  if(radio_sx1262.begin(radio_fanet_config()) == RADIOLIB_ERR_NONE){
     // NiceRF SX1262 issue https://github.com/jgromes/RadioLib/issues/689
     radio_phy = (PhysicalLayer*)&radio_sx1262;
     log_i("Radio: LoRa SX1262\r\n");

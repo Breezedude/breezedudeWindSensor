@@ -236,7 +236,7 @@ void HP203B::Measure_Pressure()
     // Reads the pressure value
     uint32_t pressure = 0;   // stays 0 when the read fails: no data
     readRegister3(hp_i2cAddress, HP203B_CMD_READ_P, &pressure);
-    hp_sensorData.P = pressure /100.0;
+    hp_sensorData.P = pressure / 100.0f;
 }
 
 /**************************************************************************/
@@ -250,7 +250,7 @@ void HP203B::Measure_Altitude()
     // Reads the Altitude value
     uint32_t altitude = 0;
     readRegister3(hp_i2cAddress, HP203B_CMD_READ_A, &altitude);
-    hp_sensorData.A = altitude /100.0;
+    hp_sensorData.A = altitude / 100.0f;
 }
 
 /**************************************************************************/
@@ -264,5 +264,5 @@ void HP203B::Measure_Temperature()
     // Reads the Temperature value
     uint32_t temperature = 0;
     readRegister3(hp_i2cAddress, HP203B_CMD_READ_T, &temperature);
-    hp_sensorData.T = temperature /100.0;
+    hp_sensorData.T = temperature / 100.0f;
 }

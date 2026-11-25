@@ -1,9 +1,10 @@
 #include "hist.h"
 
+#include "atan2_deg.h"
+
 WindSample wind_history[WIND_HIST_LEN]; // gust ringbuffer
 uint8_t wind_hist_pos = 0; // current position in ringbuffer
 
-static constexpr float RAD_TO_DEG_F = 180.0f / 3.14159265358979323846f;
 
 // Wind directions are whole degrees, so sinf()/cosf() are replaced by a Q15
 // quarter-wave table.  Besides being much faster than libm on a core without
@@ -109,7 +110,7 @@ WindSample get_wind_from_hist(uint32_t age){
   }
   if(samplecount > 0){
     ret.valid   = true;
-    ret.dir_raw = (int)(atan2f((float)y_part, (float)x_part) * RAD_TO_DEG_F);
+    ret.dir_raw = (int)atan2_deg((float)y_part, (float)x_part);
     if(ret.dir_raw < 0){ ret.dir_raw += 360;}
     ret.wind /= samplecount;
     ret.gust /= samplecount;

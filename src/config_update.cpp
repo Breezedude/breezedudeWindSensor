@@ -27,16 +27,14 @@ void config_update_get_uuid_suffix(uint8_t suffix[CONFIG_UPDATE_UUID_SUFFIX_LEN]
   }
 }
 
-String config_update_get_full_uuid_hex() {
-  String uuid_hex = "";
-  for (size_t i = 0; i < UniqueIDsize; ++i) {
-    if (UniqueID[i] < 0x10) {
-      uuid_hex += "0";
-    }
-    uuid_hex += String(UniqueID[i], HEX);
+void config_update_get_full_uuid_hex(char out[CONFIG_UPDATE_UUID_HEX_LEN + 1]) {
+  static const char hexmap[] = "0123456789ABCDEF";
+  size_t n = 0;
+  for (size_t i = 0; i < UniqueIDsize && n + 2 <= CONFIG_UPDATE_UUID_HEX_LEN; ++i) {
+    out[n++] = hexmap[UniqueID[i] >> 4];
+    out[n++] = hexmap[UniqueID[i] & 0x0F];
   }
-  uuid_hex.toUpperCase();
-  return uuid_hex;
+  out[n] = '\0';
 }
 
 bool config_update_verify_packet(const uint8_t *packet, size_t packet_len) {
@@ -89,10 +87,11 @@ bool config_update_verify_packet(const uint8_t *packet, size_t packet_len) {
 }
 
 int config_update_parse_packet(const uint8_t *packet, size_t packet_len,
-                                 ConfigSetting *settings, size_t max_settings) {
-  if (!packet || !settings || packet_len < 70) {
+                                 ConfigSetting *settings, size_t max_settings, char *text) {
+  if (!packet || !settings || !text || packet_len < 70) {
     return -1;
   }
+  size_t tpos = 0; // next free byte in text; cannot overrun, see CONFIG_UPDATE_TEXT_LEN
 
   size_t pos = 1; // Skip type byte
 
@@ -131,15 +130,16 @@ int config_update_parse_packet(const uint8_t *packet, size_t packet_len,
       return -1;
     }
 
-    String key = "";
+    char *key = &text[tpos];
     for (uint8_t j = 0; j < key_len; ++j) {
-      key += (char)packet[pos++];
+      text[tpos++] = (char)packet[pos++];
     }
+    text[tpos++] = '\0';
 
     // Read value length and value
     if (pos >= packet_len - CONFIG_UPDATE_SIGNATURE_LEN) {
       log_w("Config update: no value_len for key ");
-      log_write(key.c_str());
+      log_write(key);
       log_write("\r\n");
       return -1;
     }
@@ -157,19 +157,20 @@ int config_update_parse_packet(const uint8_t *packet, size_t packet_len,
       return -1;
     }
 
-    String value = "";
+    char *value = &text[tpos];
     for (uint8_t j = 0; j < value_len; ++j) {
-      value += (char)packet[pos++];
+      text[tpos++] = (char)packet[pos++];
     }
+    text[tpos++] = '\0';
 
     settings[i].key = key;
     settings[i].value = value;
 
     if (debug_enabled()) {
       log_d("Config update parsed: ");
-      log_d(key.c_str());
+      log_d(key);
       log_d(" = ");
-      log_d(value.c_str());
+      log_d(value);
       log_d("\r\n");
     }
   }
@@ -184,12 +185,12 @@ int config_update_apply_packet(const uint8_t *packet, size_t packet_len) {
     return -1;
   }
 
-  // Parse settings — static to keep off stack (String members + keys/values arrays
-  // would add ~260 bytes to an already deep call chain, risking stack overflow on SAMD21).
+  // Static to keep it off the stack: the call chain here is already deep.
   static ConfigSetting settings[CONFIG_UPDATE_MAX_SETTINGS];
+  static char text[CONFIG_UPDATE_TEXT_LEN];
 
   int num_settings = config_update_parse_packet(packet, packet_len, settings,
-                                                  CONFIG_UPDATE_MAX_SETTINGS);
+                                                  CONFIG_UPDATE_MAX_SETTINGS, text);
   if (num_settings <= 0) {
     log_w("Config update parse failed\r\n");
     return -1;
@@ -203,12 +204,12 @@ int config_update_apply_packet(const uint8_t *packet, size_t packet_len) {
 
   for (int i = 0; i < num_settings; ++i) {
     log_d("Config update parsed: ");
-    log_write(settings[i].key.c_str());
+    log_write(settings[i].key);
     log_write(" = ");
-    log_write(settings[i].value.c_str());
+    log_write(settings[i].value);
     log_write("\r\n");
-    keys[i]   = settings[i].key.c_str();
-    values[i] = settings[i].value.c_str();
+    keys[i]   = settings[i].key;
+    values[i] = settings[i].value;
   }
 
   if (!update_multiple_settings_in_flash(keys, values, (size_t)num_settings)) {

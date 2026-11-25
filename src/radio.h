@@ -24,6 +24,13 @@ extern volatile int wakeup_source;
 
 
 extern PhysicalLayer* radio_phy;
+
+// The configured FANET frequency in Hz, as RadioLib 8 takes it. LORA_FREQ is a
+// float in MHz; rounded to whole kHz first, so 868.2 becomes 868200000 and not
+// the 868200012 the float holds.
+uint32_t radio_freq_hz();
+// The LoRa settings of the FANET channel, ready for begin().
+ConfigLoRa_t radio_fanet_config();
 extern volatile bool transmittedFlag;
 extern volatile bool loraReceivedFlag;
 // A received packet waits to be read, and the sleep loops will read it.

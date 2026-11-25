@@ -14,6 +14,7 @@
 #include "sleep.h"
 #include "status.h"
 #include "tools.h"
+#include "fmt.h"
 
 extern CHIP_BARO chip_baro;
 extern LORA_MODULE lora_module;
@@ -94,7 +95,7 @@ static void st_show_verdict(bool passed){
 static void test_hw(){
   const bool ok = !hw_id_overruled() && !hw_id_unknown();
   char line[80];
-  snprintf(line, sizeof(line), "{\"t\":\"hw\",\"ok\":%d,\"name\":\"%s\",\"code\":%u}",
+  bd_snprintf(line, sizeof(line), "{\"t\":\"hw\",\"ok\":%d,\"name\":\"%s\",\"code\":%u}",
            ok ? 1 : 0, hw_name(), (unsigned)hw_id_code());
   st_result(ok, line);
 }
@@ -113,7 +114,7 @@ static void test_charge(){
   }
   const bool ok = charging || done;
   char line[80];
-  snprintf(line, sizeof(line), "{\"t\":\"charge\",\"ok\":%d,\"charging\":%u,\"done\":%u,\"n\":%u}",
+  bd_snprintf(line, sizeof(line), "{\"t\":\"charge\",\"ok\":%d,\"charging\":%u,\"done\":%u,\"n\":%u}",
            ok ? 1 : 0, (unsigned)charging, (unsigned)done, (unsigned)samples);
   st_result(ok, line);
 }
@@ -128,7 +129,7 @@ static void test_batt(){
   const long mv = (long)(sensor.batt_volt * 1000.0f + 0.5f);
   const bool ok = mv >= ST_BATT_MIN_MV && mv <= ST_BATT_MAX_MV;
   char line[64];
-  snprintf(line, sizeof(line), "{\"t\":\"batt\",\"ok\":%d,\"mv\":%ld,\"soc\":%d}",
+  bd_snprintf(line, sizeof(line), "{\"t\":\"batt\",\"ok\":%d,\"mv\":%ld,\"soc\":%d}",
            ok ? 1 : 0, mv, sensor.batt_perc);
   st_result(ok, line);
 }
@@ -152,7 +153,7 @@ static void test_baro(){
                   p_pa >= ST_BARO_MIN_PA && p_pa <= ST_BARO_MAX_PA &&
                   t_dc >= ST_TEMP_MIN_DC && t_dc <= ST_TEMP_MAX_DC;
   char line[96];
-  snprintf(line, sizeof(line), "{\"t\":\"baro\",\"ok\":%d,\"chip\":\"%s\",\"read\":%d,\"p_pa\":%ld,\"t_dc\":%ld}",
+  bd_snprintf(line, sizeof(line), "{\"t\":\"baro\",\"ok\":%d,\"chip\":\"%s\",\"read\":%d,\"p_pa\":%ld,\"t_dc\":%ld}",
            ok ? 1 : 0, baro_name(), have_reading ? 1 : 0, p_pa, t_dc);
   st_result(ok, line);
 }
@@ -168,7 +169,7 @@ static void test_lora_tx(){
 
   dis_rx_sleep();
   transmittedFlag = false;
-  radio_phy->setPacketSentAction(set_fanet_send_flag);
+  radio_phy->setIrqAction(set_fanet_send_flag);
   const uint32_t start = millis();
   const int code = radio_phy->startTransmit(pkt, sizeof(pkt));
   while(code == RADIOLIB_ERR_NONE && !transmittedFlag && (millis() - start) < ST_TX_TIMEOUT_MS){
@@ -181,7 +182,7 @@ static void test_lora_tx(){
 
   const bool ok = code == RADIOLIB_ERR_NONE && done && ms >= ST_TX_MIN_MS;
   char line[64];
-  snprintf(line, sizeof(line), "{\"t\":\"lora_tx\",\"ok\":%d,\"code\":%d,\"done\":%d,\"ms\":%lu}",
+  bd_snprintf(line, sizeof(line), "{\"t\":\"lora_tx\",\"ok\":%d,\"code\":%d,\"done\":%d,\"ms\":%lu}",
            ok ? 1 : 0, code, done ? 1 : 0, (unsigned long)ms);
   st_result(ok, line);
 }
@@ -203,7 +204,7 @@ static void test_lora_rx(){
     }
     const int avg = (int)(sum / samples);
     const bool ok = avg >= ST_NOISE_MIN_DBM && avg <= ST_NOISE_MAX_DBM;
-    snprintf(line, sizeof(line), "{\"t\":\"lora_rx\",\"ok\":%d,\"min\":%d,\"avg\":%d,\"max\":%d}",
+    bd_snprintf(line, sizeof(line), "{\"t\":\"lora_rx\",\"ok\":%d,\"min\":%d,\"avg\":%d,\"max\":%d}",
              ok ? 1 : 0, (int)lo, avg, (int)hi);
     st_result(ok, line);
   } else {
@@ -217,7 +218,7 @@ static void test_lora(){
   if(!radio_phy){ radio_init(); }
   const bool found = radio_phy != nullptr;
   char line[64];
-  snprintf(line, sizeof(line), "{\"t\":\"lora_spi\",\"ok\":%d,\"module\":\"%s\"}",
+  bd_snprintf(line, sizeof(line), "{\"t\":\"lora_spi\",\"ok\":%d,\"module\":\"%s\"}",
            found ? 1 : 0, lora_module_name());
   st_result(found, line);
   if(!found){
@@ -264,7 +265,7 @@ static void test_ws85(){
   settings.sensor_type = st_ws85_prev_type;
 
   char line[72];
-  snprintf(line, sizeof(line), "{\"t\":\"ws85\",\"ok\":%d,\"ms\":%lu,\"t_dc\":%ld}",
+  bd_snprintf(line, sizeof(line), "{\"t\":\"ws85\",\"ok\":%d,\"ms\":%lu,\"t_dc\":%ld}",
            ok ? 1 : 0, (unsigned long)ms, ok ? (long)(sensor.temperature * 10.0f) : 0L);
   st_result(ok, line);
 }
@@ -279,12 +280,13 @@ static void selftest_run(){
   st_had_host = usb_host_connected();
   st_host_seen_ms = millis();
 
-  String uuid = config_update_get_full_uuid_hex();
+  char uuid[CONFIG_UPDATE_UUID_HEX_LEN + 1];
+  config_update_get_full_uuid_hex(uuid);
   char line[200];
-  snprintf(line, sizeof(line),
+  bd_snprintf(line, sizeof(line),
            "{\"begin\":1,\"fw\":\"%s\",\"bl\":\"%s\",\"hw\":\"%s\",\"id\":\"%02X%04X\",\"uuid\":\"%s\",\"settings_ok\":%d,\"ws85\":%d}",
            VERSION, get_bootloader_version(), hw_name(), FANET_VENDOR_ID, get_fanet_id(),
-           uuid.c_str(), settings_ok ? 1 : 0, st_with_ws85 ? 1 : 0);
+           uuid, settings_ok ? 1 : 0, st_with_ws85 ? 1 : 0);
   st_print(line);
 
   if(st_with_ws85){ ws85_power_up(); }
@@ -297,7 +299,7 @@ static void selftest_run(){
 
   const bool passed = st_failed == 0;
   st_show_verdict(passed);
-  snprintf(line, sizeof(line), "{\"end\":1,\"ok\":%d,\"failed\":%u}", passed ? 1 : 0, (unsigned)st_failed);
+  bd_snprintf(line, sizeof(line), "{\"end\":1,\"ok\":%d,\"failed\":%u}", passed ? 1 : 0, (unsigned)st_failed);
   st_print(line);
   st_end_ms = millis();
 }

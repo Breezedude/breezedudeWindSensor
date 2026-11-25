@@ -1,4 +1,5 @@
 #include "logging.h"
+#include "fmt.h"
 #include "tools.h"
 #include "sleep.h"
 #include <string.h>
@@ -171,19 +172,32 @@ static void emit(char level, const char *msg){
   note_text(lvl, msg, len);
 }
 
+// Print::print(float) works in double; floats go through bd_ftoa() instead,
+// with the two decimals print() gives them.
+template <typename T>
+static void put_num(Print &out, T num, bool newline){
+  if(newline){ out.println(num); } else { out.print(num); }
+}
+
+static void put_num(Print &out, float num, bool newline){
+  char text[16];
+  bd_ftoa(text, sizeof(text), num, 2);
+  if(newline){ out.println(text); } else { out.print(text); }
+}
+
 template <typename T>
 static void emit_num(char level, T num, bool newline){
   const char lvl = resolve(level);
 
   if(ds_allows(lvl)){
     begin_line(DEBUGSER, ds_at_start, lvl);
-    if(newline){ DEBUGSER.println(num); ds_at_start = true; }
-    else       { DEBUGSER.print(num); }
+    put_num(DEBUGSER, num, newline);
+    if(newline){ ds_at_start = true; }
   }
   if(usb_allows(lvl)){
     begin_line(Serial, usb_at_start, lvl);
-    if(newline){ Serial.println(num); usb_at_start = true; }
-    else       { Serial.print(num); }
+    put_num(Serial, num, newline);
+    if(newline){ usb_at_start = true; }
     usb_flush();
   }
   line_open = !newline;

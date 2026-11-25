@@ -6,6 +6,7 @@
 #include "logging.h"
 #include "ota_ab.h"
 #include "ota_lora.h"
+#include "fmt.h"
 
 // update_multiple_settings_in_flash() accepts at most 16 keys per write.
 #define SETTINGS_EDIT_MAX_ENTRIES 16
@@ -218,7 +219,7 @@ static void cmd_set(const char *arg){
   char stored[SETTINGS_EDIT_VALUE_MAX + 1];
   if(strpbrk(value, " \t") != nullptr){
     stored[0] = '?';
-    snprintf(stored + 1, sizeof(stored) - 1, "%s", value);
+    bd_snprintf(stored + 1, sizeof(stored) - 1, "%s", value);
     value = stored;
   }
 

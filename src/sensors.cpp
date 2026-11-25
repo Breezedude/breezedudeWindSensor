@@ -1,6 +1,7 @@
 #include "sensors.h"
 #include "sleep.h"
 #include "wiring_private.h"
+#include "fmt.h"
 
 extern int div_cpu;
 extern bool undervoltage;
@@ -425,7 +426,7 @@ const char *baro_state_text(){
   if(chip_baro == BARO_SPL06)  { name = "SPL06"; }
   if(chip_baro == BARO_HP203B) { name = "HP203B"; }
   const char *state = baro_resting ? ", no reading, resting" : (baro_fails ? ", no reading" : "");
-  snprintf(text, sizeof(text), "%s%s", name, state);
+  bd_snprintf(text, sizeof(text), "%s%s", name, state);
   return text;
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "fmt.h"
 
 struct WS85Measurement {
   uint32_t lightLux;
@@ -224,10 +225,14 @@ public:
   out.println(F("WS85 Measurement:"));
   //out.print(F("  Light: "));        out.print(m.lightLux);        out.println(F(" lux"));
   //out.print(F("  UVI: "));          out.println(m.uvi, 1);
-  out.print(F("  Temp: "));         out.print(m.temperatureC, 1); out.println(F(" °C"));
+  char num[16];
+  bd_ftoa(num, sizeof(num), m.temperatureC, 1);
+  out.print(F("  Temp: "));         out.print(num);               out.println(F(" °C"));
   //out.print(F("  Humidity: "));     out.print(m.humidity);        out.println(F(" %"));
-  out.print(F("  Wind: "));         out.print(m.windSpeed, 1);    out.println(F(" km/h"));
-  out.print(F("  Gust: "));         out.print(m.gustSpeed, 1);    out.println(F(" km/h"));
+  bd_ftoa(num, sizeof(num), m.windSpeed, 1);
+  out.print(F("  Wind: "));         out.print(num);               out.println(F(" km/h"));
+  bd_ftoa(num, sizeof(num), m.gustSpeed, 1);
+  out.print(F("  Gust: "));         out.print(num);               out.println(F(" km/h"));
   out.print(F("  Wind Dir: "));     out.print(m.windDirection);   out.println(F("°\r\n"));
   //out.print(F("  Rainfall: "));     out.print(m.rainfall, 1);     out.println(F(" mm"));
   //out.print(F("  Pressure: "));     out.print(m.absPressure, 1);  out.println(F(" hPa"));

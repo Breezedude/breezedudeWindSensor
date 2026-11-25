@@ -3,6 +3,7 @@
 #include <Arduino.h>
 
 #include "defines.h"
+#include "fmt.h"
 #include "sensors.h"   // batt_sample()
 #include "tools.h"     // pinDisable()
 
@@ -105,17 +106,17 @@ float hw_divider_v(void)    { return version == HW_2_5 ? v25 : v24; }
 static int pin_text(char *out, size_t len, float v, float spread, bool clipped) {
   const unsigned mv = (unsigned)(v * 1000.0f + 0.5f);
   if (clipped) {
-    return snprintf(out, len, "%u.%02u V (full scale)", mv / 1000u, (mv % 1000u) / 10u);
+    return bd_snprintf(out, len, "%u.%02u V (full scale)", mv / 1000u, (mv % 1000u) / 10u);
   }
   const unsigned spread_mv = (unsigned)(spread * 1000.0f + 0.5f);
-  return snprintf(out, len, "%u.%02u V (spread %u mV)", mv / 1000u, (mv % 1000u) / 10u, spread_mv);
+  return bd_snprintf(out, len, "%u.%02u V (spread %u mV)", mv / 1000u, (mv % 1000u) / 10u, spread_mv);
 }
 
 const char *hw_divider_text(void) {
   static char text[80];
-  int n = snprintf(text, sizeof(text), "2.4 pin ");
+  int n = bd_snprintf(text, sizeof(text), "2.4 pin ");
   n += pin_text(text + n, sizeof(text) - n, v24, spread24, clip24);
-  n += snprintf(text + n, sizeof(text) - n, ", 2.5 pin ");
+  n += bd_snprintf(text + n, sizeof(text) - n, ", 2.5 pin ");
   pin_text(text + n, sizeof(text) - n, v25, spread25, clip25);
   return text;
 }

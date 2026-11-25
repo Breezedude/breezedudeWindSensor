@@ -30,11 +30,13 @@ if not exist "%WORK%" mkdir "%WORK%"
 REM The module includes "logging.h", which /I. resolves to the stub.
 copy /Y "%HERE%..\..\..\src\fanet_sched.cpp" "%WORK%\fanet_sched.cpp" >nul
 copy /Y "%HERE%..\..\..\src\fanet_sched.h"   "%WORK%\fanet_sched.h"   >nul
+copy /Y "%HERE%..\..\..\src\fmt.cpp" "%WORK%\fmt.cpp" >nul
+copy /Y "%HERE%..\..\..\src\fmt.h"   "%WORK%\fmt.h"   >nul
 copy /Y "%HERE%stubs\*.h"                    "%WORK%\"                >nul
 copy /Y "%HERE%test_fanet_sched.cpp"         "%WORK%\"                >nul
 
 pushd "%WORK%"
-cl /nologo /EHsc /W3 /std:c++17 /utf-8 /I. test_fanet_sched.cpp fanet_sched.cpp /Fe:test_fanet_sched.exe >nul
+cl /nologo /EHsc /W3 /std:c++17 /utf-8 /I. test_fanet_sched.cpp fanet_sched.cpp fmt.cpp /Fe:test_fanet_sched.exe >nul
 if errorlevel 1 (
   echo COMPILE FAILED
   popd

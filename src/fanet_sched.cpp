@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "logging.h"
+#include "fmt.h"
 
 // The window opens this long before the packet is expected. Only the repeater's
 // own timing has to fit in here, so it stays small; it follows the prediction
@@ -114,7 +115,7 @@ static uint32_t hw_window_close(const Station *s) {
 
 static void say(const char *what, const Station *s) {
   char line[96];
-  snprintf(line, sizeof(line), "SCHED %s 0x%06lX T=%lums g=%lums hit=%u miss=%u\r\n",
+  bd_snprintf(line, sizeof(line), "SCHED %s 0x%06lX T=%lums g=%lums hit=%u miss=%u\r\n",
            what, (unsigned long)s->id, (unsigned long)s->period, (unsigned long)s->guard,
            (unsigned)s->hits, (unsigned)s->misses);
   log_i(line);
@@ -122,7 +123,7 @@ static void say(const char *what, const Station *s) {
 
 static void say_hw(const char *what, const Station *s) {
   char line[96];
-  snprintf(line, sizeof(line), "SCHED hw %s 0x%06lX T=%lums g=%lums hit=%u miss=%u\r\n",
+  bd_snprintf(line, sizeof(line), "SCHED hw %s 0x%06lX T=%lums g=%lums hit=%u miss=%u\r\n",
            what, (unsigned long)s->id, (unsigned long)s->hw_period, (unsigned long)s->hw_guard,
            (unsigned)s->hw_hits, (unsigned)s->hw_misses);
   log_i(line);
@@ -498,7 +499,7 @@ void sched_log_status(uint32_t now) {
     if (s->state == SCHED_FREE) continue;
     const int32_t due = (int32_t)(s->next - now);
     const int32_t hw_due = (int32_t)(s->hw_next - now);
-    snprintf(line, sizeof(line),
+    bd_snprintf(line, sizeof(line),
              "SCHED 0x%06lX st=%u T=%lums g=%lums in=%ldms hit=%u miss=%u hw=%u/%lums/%ldms\r\n",
              (unsigned long)s->id, (unsigned)s->state, (unsigned long)s->period,
              (unsigned long)s->guard, (long)due, (unsigned)s->hits, (unsigned)s->misses,

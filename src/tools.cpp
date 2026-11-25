@@ -13,6 +13,7 @@
 #include "power.h"
 #include "selftest.h"
 #include "fanet_id.h"
+#include "fmt.h"
 #include <Adafruit_TinyUSB.h>
 
 extern LORA_MODULE lora_module;
@@ -107,13 +108,13 @@ uint8_t reset_history_code(){
 const char *reset_history_text(){
   static char text[48];
   if(g_resets.magic != RESET_HISTORY_MAGIC || !g_resets.resets){ return "0"; }
-  int n = snprintf(text, sizeof(text), "%u (", (unsigned)g_resets.resets);
+  int n = bd_snprintf(text, sizeof(text), "%u (", (unsigned)g_resets.resets);
   const char *sep = "";
-  if(g_resets.wdt)  { n += snprintf(text + n, sizeof(text) - n, "%sWDT %u",  sep, (unsigned)g_resets.wdt);  sep = ", "; }
-  if(g_resets.syst) { n += snprintf(text + n, sizeof(text) - n, "%sSYST %u", sep, (unsigned)g_resets.syst); sep = ", "; }
-  if(g_resets.bod)  { n += snprintf(text + n, sizeof(text) - n, "%sBOD %u",  sep, (unsigned)g_resets.bod);  sep = ", "; }
-  if(g_resets.ext)  { n += snprintf(text + n, sizeof(text) - n, "%sEXT %u",  sep, (unsigned)g_resets.ext);  sep = ", "; }
-  snprintf(text + n, sizeof(text) - n, ")");
+  if(g_resets.wdt)  { n += bd_snprintf(text + n, sizeof(text) - n, "%sWDT %u",  sep, (unsigned)g_resets.wdt);  sep = ", "; }
+  if(g_resets.syst) { n += bd_snprintf(text + n, sizeof(text) - n, "%sSYST %u", sep, (unsigned)g_resets.syst); sep = ", "; }
+  if(g_resets.bod)  { n += bd_snprintf(text + n, sizeof(text) - n, "%sBOD %u",  sep, (unsigned)g_resets.bod);  sep = ", "; }
+  if(g_resets.ext)  { n += bd_snprintf(text + n, sizeof(text) - n, "%sEXT %u",  sep, (unsigned)g_resets.ext);  sep = ", "; }
+  bd_snprintf(text + n, sizeof(text) - n, ")");
   return text;
 }
 
@@ -557,17 +558,27 @@ const char* get_bootloader_version(){
 uint16_t get_bootloader_version_code(){
   const char *s = get_bootloader_version();
   if(*s == 'v' || *s == 'V') s++;
-  unsigned major = 0, minor = 0, patch = 0;
-  if(sscanf(s, "%u.%u.%u", &major, &minor, &patch) != 3) return 0;
+  // Three numbers separated by dots, read by hand: sscanf() alone pulled
+  // 2.6 kB of the C library's scanf into the image for this one line.
+  unsigned field[3] = {0, 0, 0};
+  for(uint8_t i = 0; i < 3; i++){
+    if(*s < '0' || *s > '9') return 0;
+    while(*s >= '0' && *s <= '9'){
+      field[i] = field[i] * 10u + (unsigned)(*s++ - '0');
+      if(field[i] > 1000u) return 0;
+    }
+    if(i < 2 && *s++ != '.') return 0;
+  }
+  const unsigned major = field[0], minor = field[1], patch = field[2];
   if(major > 15u || minor > 63u || patch > 63u) return 0;
   return (uint16_t)((major << 12) | (minor << 6) | patch);
 }
 
 static void get_bootloader_version_for_version_text(char *dst, size_t dst_len){
 #ifdef BOOTLOADER_VERSION_TXT_OVERRIDE
-  snprintf(dst, dst_len, "%s", BOOTLOADER_VERSION_TXT_OVERRIDE);
+  bd_snprintf(dst, dst_len, "%s", BOOTLOADER_VERSION_TXT_OVERRIDE);
 #else
-  snprintf(dst, dst_len, "%s", get_bootloader_version());
+  bd_snprintf(dst, dst_len, "%s", get_bootloader_version());
   char *git_suffix = strstr(dst, "-0-g");
   if(git_suffix != nullptr && git_suffix != dst){
     *git_suffix = '\0';
@@ -662,9 +673,10 @@ bool process_line(char * in, int len, bool (*cb)(char*, char*)){
 
 // Settings ----------------------------------------------------------------------------------------------------------------------
 static void cmd_print_uuid() {
-  String uuid = config_update_get_full_uuid_hex();
+  char uuid[CONFIG_UPDATE_UUID_HEX_LEN + 1];
+  config_update_get_full_uuid_hex(uuid);
   char line[48];
-  snprintf(line, sizeof(line), "UUID=%s\r\n", uuid.c_str());
+  bd_snprintf(line, sizeof(line), "UUID=%s\r\n", uuid);
   log_raw(line);
   log_flush();
 }
@@ -706,7 +718,7 @@ static bool set_name(const char *v){
   if(strlen(v) >= sizeof(settings.station_name)){
     log_w("NAME too long, truncated\r\n");
   }
-  snprintf(settings.station_name, sizeof(settings.station_name), "%s", v);
+  bd_snprintf(settings.station_name, sizeof(settings.station_name), "%s", v);
   return true;
 }
 SETTING_FN(set_lon,       settings.pos_lon  = parse_decimal_fast(v))
@@ -771,8 +783,10 @@ SETTING_FN(set_ota_fast,    settings.ota_fast   = atoi(v))
 SETTING_FN(cmd_get_uuid,    cmd_print_uuid())
 SETTING_FN(cmd_selftest,    selftest_request(v))
 SETTING_FN(cmd_sleep,       usb_connected = false)
+#if BREEZEDUDE_RIG_COMMANDS
 SETTING_FN(cmd_skip_lora,   state.skip_lora = true)
 SETTING_FN(cmd_delay,       delay(atoi(v)))                    // for WDT testing
+#endif
 SETTING_FN(cmd_analog_test, state.analog_test_mode = atoi(v))
 // RESET is deliberately a *soft* reset: it re-runs setup() so the web debug
 // tool gets the whole boot output without the USB device disconnecting. That
@@ -837,6 +851,7 @@ static bool cmd_time_skip(const char *v){
  * Runtime only, deliberately not a stored setting - a reset returns the station
  * to automatic, so a forgotten test cannot strand a station with a dead sensor.
  */
+#if BREEZEDUDE_RIG_COMMANDS
 static bool cmd_ws_ramp(const char *v){
   char *rest = nullptr;
   const uint16_t ms = (uint16_t)strtoul(v, &rest, 10);
@@ -846,6 +861,7 @@ static bool cmd_ws_ramp(const char *v){
   log_flush();
   return true;
 }
+#endif
 
 static bool cmd_ws_power(const char *v){
   if(v[0] == 'A' || v[0] == 'a' || v[0] == '-'){
@@ -877,6 +893,7 @@ static bool cmd_ws_power(const char *v){
  *
  * See power.cpp for the group numbers. Runtime only - a reset clears it.
  */
+#if BREEZEDUDE_RIG_COMMANDS
 static bool cmd_sleep_quiet(const char *v){
   const uint32_t mask = strtoul(v, nullptr, 10);
   set_sleep_quiet_mask(mask);
@@ -885,6 +902,7 @@ static bool cmd_sleep_quiet(const char *v){
   log_flush();
   return true;
 }
+#endif
 
 static bool cmd_status(const char *v){
   (void)v;
@@ -897,6 +915,7 @@ static bool cmd_ota_confirm(const char *v){
   return ota_ab_confirm_current();
 }
 
+#if BREEZEDUDE_RIG_COMMANDS
 static bool cmd_ota_boot_slot(const char *v){
   // Manual debug trigger, not a real OTA transfer: no verified image size is
   // known here, so pass 0 (unknown) and let the bootloader fall back to its
@@ -907,6 +926,7 @@ static bool cmd_ota_boot_slot(const char *v){
   }
   return true;
 }
+#endif
 
 static bool cmd_format(const char *v){
   (void)v;
@@ -975,22 +995,28 @@ static const SettingEntry setting_table[] = {
   {"OTA_ENABLE",                 set_ota_enable,  SETTING_CFG},
   {"OTA_FAST",                   set_ota_fast,    SETTING_CFG},
   {"OTA_CONFIRM",                cmd_ota_confirm, SETTING_CMD},
+#if BREEZEDUDE_RIG_COMMANDS
   {"OTA_BOOT_SLOT",              cmd_ota_boot_slot, SETTING_CMD},
+#endif
 
   {"STATUS",                     cmd_status,      SETTING_CMD}, // one JSON line
   {"SELFTEST",                   cmd_selftest,    SETTING_CMD}, // function test, see selftest.h
   {"BOOTLOADER",                 cmd_bootloader,  SETTING_CMD}, // restart into UF2
   {"TIME_SKIP",                  cmd_time_skip,   SETTING_CMD}, // seconds, for wrap tests
   {"WS_POWER",                   cmd_ws_power,    SETTING_CMD}, // 0/1/A, sensor supply
+#if BREEZEDUDE_RIG_COMMANDS
   {"WS_RAMP",                    cmd_ws_ramp,     SETTING_CMD}, // ms[,first on time], see sensors.cpp
   {"SLEEPQUIET",                 cmd_sleep_quiet, SETTING_CMD}, // bitmask, pins idle in standby
+#endif
   {"GET_UUID",                   cmd_get_uuid,    SETTING_CMD},
   {"SLEEP",                      cmd_sleep,       SETTING_CMD},
   {"FORMAT",                     cmd_format,      SETTING_CMD},
   {"RESET",                      cmd_soft_reset,  SETTING_CMD}, // re-run setup(), keeps USB up
   {"REBOOT",                     cmd_reboot,      SETTING_CMD},     // real MCU reset
+#if BREEZEDUDE_RIG_COMMANDS
   {"SKIP_LORA",                  cmd_skip_lora,   SETTING_CMD},
   {"DELAY",                      cmd_delay,       SETTING_CMD},
+#endif
   {"ANALOG_TEST",                cmd_analog_test, SETTING_CMD},
 };
 
@@ -1117,7 +1143,7 @@ bool update_multiple_settings_in_flash(const char** keys, const char** values, s
     existing[0] = '\0';
     log_i("SF:empty, creating\r\n");
   } else if (debug_enabled()) {
-    char lbuf[8]; snprintf(lbuf, sizeof(lbuf), "%u", (unsigned)strlen(existing));
+    char lbuf[8]; bd_snprintf(lbuf, sizeof(lbuf), "%u", (unsigned)strlen(existing));
     log_i("Settings read: ");
     log_i(lbuf);
     log_i(" bytes\r\n");
@@ -1228,7 +1254,7 @@ bool update_multiple_settings_in_flash(const char** keys, const char** values, s
 
   {
     char lbuf[24];
-    snprintf(lbuf, sizeof(lbuf), "SF:write %u bytes\r\n", (unsigned)out_pos);
+    bd_snprintf(lbuf, sizeof(lbuf), "SF:write %u bytes\r\n", (unsigned)out_pos);
     log_d(lbuf); log_flush();
   }
 
@@ -1388,7 +1414,7 @@ static size_t build_version_text(char *out, size_t out_len){
 
   const char *baro_name = baro_state_text();
 
-  int n = snprintf(out, out_len,
+  int n = bd_snprintf(out, out_len,
     "Firmware: %s\r\n"
     "FW Build: %s %s\r\n"
     "Bootloader: %s\r\n"

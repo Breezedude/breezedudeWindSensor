@@ -11,6 +11,7 @@
 #include "ota_ab.h"
 #include "radio.h"
 #include "hw.h"
+#include "fmt.h"
 
 extern LORA_MODULE lora_module;
 extern CHIP_BARO chip_baro;
@@ -123,10 +124,10 @@ size_t status_build_json(char *out, size_t out_len){
   int16_t n_min = 0, n_avg = 0, n_max = 0;
   uint32_t n_samples = 0;
   if(noise_stats(&n_min, &n_avg, &n_max, &n_samples)){
-    snprintf(noise, sizeof(noise), "[%d,%d,%d]", (int)n_min, (int)n_avg, (int)n_max);
+    bd_snprintf(noise, sizeof(noise), "[%d,%d,%d]", (int)n_min, (int)n_avg, (int)n_max);
   }
 
-  const int n = snprintf(out, out_len,
+  const int n = bd_snprintf(out, out_len,
     "{\"fw\":\"%s\""
     ",\"build\":\"%s %s\""
     ",\"bl\":\"%s\""
@@ -204,7 +205,7 @@ size_t status_build_json(char *out, size_t out_len){
   if(n <= 0 || (size_t)n >= out_len){
     // Never hand out half a JSON document: a consumer would either fail to
     // parse it or, worse, parse a truncated number as a real value.
-    snprintf(out, out_len, "{\"error\":\"status truncated\"}");
+    bd_snprintf(out, out_len, "{\"error\":\"status truncated\"}");
     return 0;
   }
   return (size_t)n;

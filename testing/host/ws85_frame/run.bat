@@ -29,11 +29,13 @@ if not exist "%WORK%" mkdir "%WORK%"
 
 REM The header includes <Arduino.h>, which /I. resolves to the stub.
 copy /Y "%HERE%..\..\..\src\ws85uart.h" "%WORK%\ws85uart.h" >nul
+copy /Y "%HERE%..\..\..\src\fmt.cpp" "%WORK%\fmt.cpp" >nul
+copy /Y "%HERE%..\..\..\src\fmt.h"   "%WORK%\fmt.h"   >nul
 copy /Y "%HERE%stubs\*.h"               "%WORK%\"           >nul
 copy /Y "%HERE%test_ws85_frame.cpp"     "%WORK%\"           >nul
 
 pushd "%WORK%"
-cl /nologo /EHsc /W3 /std:c++17 /utf-8 /I. test_ws85_frame.cpp /Fe:test_ws85_frame.exe >nul
+cl /nologo /EHsc /W3 /std:c++17 /utf-8 /I. test_ws85_frame.cpp fmt.cpp /Fe:test_ws85_frame.exe >nul
 if errorlevel 1 (
   echo COMPILE FAILED
   popd

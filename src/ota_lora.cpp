@@ -1,6 +1,7 @@
 #include "ota_lora.h"
 #include "ota_ab.h"
 #include "ota_sha256.h"
+#include "fmt.h"
 #include "config_update.h"
 #include "radio.h"
 #include "logging.h"
@@ -275,38 +276,22 @@ static uint32_t ota_crc32_update(uint32_t crc, const uint8_t *data, size_t len) 
   return crc;
 }
 
-static String ota_hex_string(const uint8_t *data, size_t len) {
-  static const char hexmap[] = "0123456789abcdef";
-  String out;
-  out.reserve(len * 2u);
-  for(size_t i = 0; i < len; ++i) {
-    out += hexmap[(data[i] >> 4) & 0x0Fu];
-    out += hexmap[data[i] & 0x0Fu];
+// The text the backend signed (buildSignedPayload() in routes_ota.js):
+// "vendor|address|nonce|version|target|size|crc32|sha256 in hex|expires",
+// numbers in decimal. Returns its length; at or above cap it did not fit.
+static size_t ota_make_signed_payload(const ota_offer_pkt_t &pkt, char *out, size_t cap) {
+  size_t n = (size_t)bd_snprintf(out, cap, "%u|%u|%lu|%u|%u|%lu|%lu|",
+                                 (unsigned)FANET_VENDOR_ID, (unsigned)get_fanet_id(),
+                                 (unsigned long)pkt.nonce, (unsigned)s_ota.current_version_bcd,
+                                 (unsigned)pkt.target_version_bcd, (unsigned long)pkt.image_size,
+                                 (unsigned long)pkt.image_crc32);
+  for(size_t i = 0; i < sizeof(pkt.image_sha256) && n < cap; ++i) {
+    n += (size_t)bd_snprintf(out + n, cap - n, "%02x", pkt.image_sha256[i]);
   }
-  return out;
-}
-
-static String ota_make_signed_payload(const ota_offer_pkt_t &pkt) {
-  String payload;
-  payload.reserve(192);
-  payload += String((unsigned int)FANET_VENDOR_ID);
-  payload += '|';
-  payload += String((unsigned int)get_fanet_id());
-  payload += '|';
-  payload += String((unsigned long)pkt.nonce);
-  payload += '|';
-  payload += String((unsigned int)s_ota.current_version_bcd);
-  payload += '|';
-  payload += String((unsigned int)pkt.target_version_bcd);
-  payload += '|';
-  payload += String((unsigned long)pkt.image_size);
-  payload += '|';
-  payload += String((unsigned long)pkt.image_crc32);
-  payload += '|';
-  payload += ota_hex_string(pkt.image_sha256, sizeof(pkt.image_sha256));
-  payload += '|';
-  payload += String((unsigned long)pkt.expires);
-  return payload;
+  if(n < cap) {
+    n += (size_t)bd_snprintf(out + n, cap - n, "|%lu", (unsigned long)pkt.expires);
+  }
+  return n;
 }
 
 // The offer carries an expiry time, signed with the rest, but the station has no
@@ -318,9 +303,13 @@ static String ota_make_signed_payload(const ota_offer_pkt_t &pkt) {
 static bool ota_verify_manifest_signature(const ota_offer_pkt_t &pkt) {
   ota_sha256_ctx_t ctx = {};
   uint8_t digest[32] = {0};
-  const String payload = ota_make_signed_payload(pkt);
+  char payload[192];
+  const size_t len = ota_make_signed_payload(pkt, payload, sizeof(payload));
+  if(len >= sizeof(payload)) {
+    return false;
+  }
   ota_sha256_init(&ctx);
-  ota_sha256_update(&ctx, (const uint8_t *)payload.c_str(), payload.length());
+  ota_sha256_update(&ctx, (const uint8_t *)payload, len);
   ota_sha256_final(&ctx, digest);
 
   return uECC_verify(kBackendPublicKey, digest, sizeof(digest), pkt.signature_raw, uECC_secp256r1()) == 1;
@@ -694,8 +683,8 @@ static void ota_resume_note_abort(uint8_t status) {
 }
 
 static bool ota_apply_radio_mode(bool fast_mode) {
-  float freq = settings.lora_freq;
-  uint16_t bw = fast_mode ? (uint16_t)OTA_LORA_FAST_BW_KHZ : (uint16_t)settings.lora_bw;
+  const uint32_t freq = radio_freq_hz();
+  const uint32_t bw = (fast_mode ? (uint32_t)OTA_LORA_FAST_BW_KHZ : (uint32_t)settings.lora_bw) * 1000u;
   uint8_t sf = fast_mode ? (uint8_t)OTA_LORA_FAST_SF : (uint8_t)settings.lora_sf;
   uint8_t cr = fast_mode ? (uint8_t)OTA_LORA_FAST_CR : (uint8_t)settings.lora_cr;
   uint8_t syncword = fast_mode ? (uint8_t)OTA_LORA_FAST_SYNCWORD : (uint8_t)LORA_SYNCWORD;
@@ -714,21 +703,21 @@ static bool ota_apply_radio_mode(bool fast_mode) {
   int16_t state = RADIOLIB_ERR_UNKNOWN;
   if(lora_module == LORA_SX1276) {
     SX1276 *phy = static_cast<SX1276 *>(radio_phy);
-    state = phy->setBandwidth((float)bw);
+    state = phy->setBandwidth(bw);
     if(state == RADIOLIB_ERR_NONE) { state = phy->setSpreadingFactor(sf); }
     if(state == RADIOLIB_ERR_NONE) { state = phy->setCodingRate(cr); }
     if(state == RADIOLIB_ERR_NONE) { state = phy->setSyncWord(syncword); }
     if(state == RADIOLIB_ERR_NONE) { state = phy->setPreambleLength(preamble); }
   } else if(lora_module == LORA_SX1262) {
     SX1262 *phy = static_cast<SX1262 *>(radio_phy);
-    state = phy->setBandwidth((float)bw);
+    state = phy->setBandwidth(bw);
     if(state == RADIOLIB_ERR_NONE) { state = phy->setSpreadingFactor(sf); }
     if(state == RADIOLIB_ERR_NONE) { state = phy->setCodingRate(cr); }
     if(state == RADIOLIB_ERR_NONE) { state = phy->setSyncWord(syncword); }
     if(state == RADIOLIB_ERR_NONE) { state = phy->setPreambleLength(preamble); }
   } else if(lora_module == LORA_LLCC68) {
     LLCC68 *phy = static_cast<LLCC68 *>(radio_phy);
-    state = phy->setBandwidth((float)bw);
+    state = phy->setBandwidth(bw);
     if(state == RADIOLIB_ERR_NONE) { state = phy->setSpreadingFactor(sf); }
     if(state == RADIOLIB_ERR_NONE) { state = phy->setCodingRate(cr); }
     if(state == RADIOLIB_ERR_NONE) { state = phy->setSyncWord(syncword); }
