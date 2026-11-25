@@ -59,6 +59,10 @@ uint32_t fanet_forward_delay_ms();
 // Returns true when transmission was started (caller should set send_active).
 bool fanet_forward_check();
 bool radio_init();
+// TX_POWER: a changed value is marked by radio_tx_params_changed()
+// and written to the chip by radio_prepare_tx(), right before startTransmit().
+void radio_tx_params_changed();
+void radio_prepare_tx();
 // True while the scheduled repeater decides when the receiver runs.
 bool repeater_sched_active();
 

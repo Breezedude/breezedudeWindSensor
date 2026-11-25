@@ -90,11 +90,13 @@ static TxAttemptResult start_lbt_transmit(const uint8_t *data, size_t len) {
     radio_sleep();
     return TX_ATTEMPT_DEFERRED_LBT;
   }
+  radio_prepare_tx();
   const int state = radio_phy->startTransmit(data, len);
   if(state != RADIOLIB_ERR_NONE){
     // Taken for a sent packet, this waited 3.5 s for a TX-done that never
     // comes and left nothing in the log but "Send timed out".
     log_w("TX start failed, code=", state);
+    ota_lora_note_tx_failed();
     radio_sleep();
     return TX_ATTEMPT_FAILED;
   }

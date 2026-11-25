@@ -50,6 +50,7 @@ typedef struct {
   int lora_cr = 5;
   bool lora_lbt = false;
   int  lora_rssi_threshold = -104;  // RSSI threshold in dBm for LBT (lower = more sensitive)
+  int8_t  tx_power_dbm = 22;        // TX_POWER, -9..22 dBm, SX126x only
   bool lora_smart_rcv = false;
   bool forward_data = false;    // set forward bit on all outgoing FANET packets (relay-friendly station)
   bool repeater = false;        // dedicated repeater mode: always-on RX, forward all packets with fwd bit

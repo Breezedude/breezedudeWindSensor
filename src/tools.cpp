@@ -8,6 +8,7 @@
 #include "config_update.h"
 #include "settings_edit.h"
 #include "status.h"
+#include "radio.h"
 #include "sensors.h"
 #include "power.h"
 #include "selftest.h"
@@ -717,6 +718,8 @@ SETTING_FN(set_lora_freq, settings.lora_freq = parse_decimal_fast(v))
 SETTING_FN(set_lora_bw,   settings.lora_bw   = atoi(v))
 SETTING_FN(set_lbt,       settings.lora_lbt  = atoi(v))
 SETTING_FN(set_lbt_rssi,  settings.lora_rssi_threshold = atoi(v))
+// Output power, written to the chip before the next packet.
+SETTING_FN(set_tx_power,  settings.tx_power_dbm = (int8_t)constrain(atoi(v), -9, 22); radio_tx_params_changed())
 SETTING_FN(set_smart_fwd, settings.lora_smart_rcv = atoi(v))
 SETTING_FN(set_fwd_data,  settings.forward_data   = atoi(v))
 SETTING_FN(set_repeater,  settings.repeater       = atoi(v))
@@ -926,6 +929,7 @@ static const SettingEntry setting_table[] = {
   {"LORA_BW",                    set_lora_bw,     SETTING_CFG},
   {"LBT",                        set_lbt,         SETTING_CFG},
   {"LBT_RSSI_THRESHOLD",         set_lbt_rssi,    SETTING_CFG},
+  {"TX_POWER",                   set_tx_power,    SETTING_CFG},
   {"FANET_SMART_FORWARD",        set_smart_fwd,   SETTING_CFG},
   {"FORWARD_DATA",               set_fwd_data,    SETTING_CFG},
   {"REPEATER",                   set_repeater,    SETTING_CFG},

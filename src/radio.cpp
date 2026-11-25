@@ -452,6 +452,7 @@ bool fanet_forward_check() {
   // Arm TX-done callback just before transmit (not in dis_rx_sleep, to avoid
   // spurious interrupt while the radio is being put to PHY sleep).
   radio_phy->setPacketSentAction(set_fanet_send_flag);
+  radio_prepare_tx();
   const int forward_len = fwd->len;
   int state = radio_phy->startTransmit(fwd->data, forward_len);
   fwd_queue_release(fwd); // the chip has its own copy now
@@ -469,6 +470,43 @@ bool fanet_forward_check() {
   return true;
 }
 
+
+// TX_POWER, SX126x only (the SX1276 keeps its 10 dBm from begin()).
+// RadioLib's begin() sets the PA current limit (OCP) to 60 mA and setOutputPower()
+// keeps it, while +22 dBm is specified at about 118 mA. The limit is set to the
+// 140 mA the chip itself chooses for its high-power PA, so it never caps the
+// configured power. With a battery 3V3 holds at that (6 mV dip at 22 dBm, measured
+// 2026-11-15); fed from the charger alone - no battery - it collapses at 22 dBm.
+// Both registers survive the warm-start sleep, so they are written at init, and
+// after a change on the console only right before the next transmission: that is
+// the one moment the chip is known to be awake, an SPI access to a sleeping chip
+// would wait for BUSY in vain.
+#define RADIO_PA_CURRENT_LIMIT_MA 140.0f
+static bool radio_tx_params_dirty = false;
+
+void radio_tx_params_changed(){ radio_tx_params_dirty = true; }
+
+static bool radio_is_sx126x(){
+  return radio_phy && (lora_module == LORA_LLCC68 || lora_module == LORA_SX1262);
+}
+
+static void radio_apply_tx_params(){
+  SX126x *chip = static_cast<SX126x*>(radio_phy);
+  radio_phy->setOutputPower(settings.tx_power_dbm); // keeps the OCP register as it is
+  chip->setCurrentLimit(RADIO_PA_CURRENT_LIMIT_MA);
+  log_i("Radio: TX power ");
+  log_write((int)settings.tx_power_dbm);
+  log_write(" dBm, OCP ");
+  log_write((int)chip->getCurrentLimit());
+  log_write(" mA\r\n");
+}
+
+void radio_prepare_tx(){
+  if(!radio_is_sx126x()){ return; }
+  if(!radio_tx_params_dirty){ return; }
+  radio_apply_tx_params();
+  radio_tx_params_dirty = false;
+}
 
 bool radio_init(){
   if(state.skip_lora){return false;}
@@ -493,8 +531,9 @@ bool radio_init(){
     radio_phy = (PhysicalLayer*)&radio_llcc68;
     log_i("Radio: LoRa LLCC68\r\n");
     lora_module = LORA_LLCC68;
-    radio_phy->setOutputPower(22);
     static_cast<SX126x*>(radio_phy)->setRegulatorDCDC(); // DC-DC saves ~1-2mA in RX vs LDO default
+    radio_apply_tx_params();
+    radio_tx_params_dirty = false;
     return true;
   }
   #endif
@@ -505,8 +544,9 @@ bool radio_init(){
     radio_phy = (PhysicalLayer*)&radio_sx1262;
     log_i("Radio: LoRa SX1262\r\n");
     lora_module = LORA_SX1262;
-    radio_phy->setOutputPower(22);
     static_cast<SX126x*>(radio_phy)->setRegulatorDCDC(); // DC-DC saves ~1-2mA in RX vs LDO default
+    radio_apply_tx_params();
+    radio_tx_params_dirty = false;
     return true;
   }
   #endif
