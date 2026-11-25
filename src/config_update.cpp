@@ -52,20 +52,16 @@ bool config_update_verify_packet(const uint8_t *packet, size_t packet_len) {
     return false;
   }
 
-  // Verify UUID suffix matches this device.
-  // All-zero suffix = broadcast mode (backend does not know UUID yet) -> accept.
+  // The UUID suffix must be this device's. An all-zero suffix used to count as
+  // "any device": such a packet, once sent to one station, was valid for every
+  // station for good, for anyone who recorded it. It is refused now; the
+  // backend sends settings only to stations whose UUID it knows.
   const uint8_t *packet_uuid_suffix = &packet[1];
-  bool broadcast_uuid = true;
-  for (size_t i = 0; i < CONFIG_UPDATE_UUID_SUFFIX_LEN; ++i) {
-    if (packet_uuid_suffix[i] != 0x00) { broadcast_uuid = false; break; }
-  }
-  if (!broadcast_uuid) {
-    uint8_t expected_suffix[CONFIG_UPDATE_UUID_SUFFIX_LEN];
-    config_update_get_uuid_suffix(expected_suffix);
-    if (memcmp(packet_uuid_suffix, expected_suffix, CONFIG_UPDATE_UUID_SUFFIX_LEN) != 0) {
-      log_w("Config update UUID mismatch\r\n");
-      return false;
-    }
+  uint8_t expected_suffix[CONFIG_UPDATE_UUID_SUFFIX_LEN];
+  config_update_get_uuid_suffix(expected_suffix);
+  if (memcmp(packet_uuid_suffix, expected_suffix, CONFIG_UPDATE_UUID_SUFFIX_LEN) != 0) {
+    log_w("Config update UUID mismatch\r\n");
+    return false;
   }
 
   // Signature is last 64 bytes

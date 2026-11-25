@@ -241,8 +241,10 @@ uint32_t sleep(bool enable_uart_interrupt){
   //if(debug_enabled()){
   //  DEBUGSER.begin(115200*div_cpu);
   //}
-  // re-enable wdt after sleep
-  if(settings.use_wdt) {
+  // re-enable wdt after sleep - but not while an OTA session has paused it: the
+  // START wait is spent asleep, and switching the watchdog back on there reset
+  // the station in the middle of the session setup (issue #30).
+  if(settings.use_wdt && !ota_lora_wdt_paused()) {
     wdt_enable(WDT_PERIOD, false);
   }
 

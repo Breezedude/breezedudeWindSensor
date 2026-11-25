@@ -1083,7 +1083,7 @@ bool write_settings_flash(const char *text) {
     wdt_disable();
   }
   const bool ok = ota_storage_write_text(OTA_SETTINGS_ADDRESS, OTA_SETTINGS_SIZE, text);
-  if (settings.use_wdt) {
+  if (settings.use_wdt && !ota_lora_wdt_paused()) {
     wdt_enable(2500, false);
   }
   return ok;

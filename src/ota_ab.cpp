@@ -1,5 +1,6 @@
 #include "ota_ab.h"
 #include "logging.h"
+#include "tools.h"
 
 enum {
   OTA_TRACE_MAGIC = 0x4F544152UL, // 'OTAR'
@@ -194,7 +195,91 @@ bool ota_ab_request_slot(uint8_t slot, uint32_t staged_size) {
   cfg.active_slot = ota_ab_current_slot();
   cfg.pending_slot = slot;
   cfg.staged_size = staged_size;
-  return ota_ab_write(cfg);
+  if (!ota_ab_write(cfg)) {
+    return false;
+  }
+  // The row write reports no programming errors, so the record is read back:
+  // without it the station would acknowledge the update, restart and come up
+  // on the old firmware, and with a wrong size the bootloader would copy a
+  // truncated image.
+  ota_ab_flags_t stored = {};
+  return ota_ab_read(stored) && stored.pending_slot == slot && stored.staged_size == staged_size;
+}
+
+static uint32_t ota_swap_check(const ota_swap_ext_t &e) {
+  return ~(e.magic ^ (e.state * 0x01000193UL) ^ (e.rows << 8) ^ (e.tag << 20));
+}
+
+bool ota_ab_swap_supported() {
+  return get_bootloader_version_code() >= OTA_SWAP_MIN_BOOTLOADER;
+}
+
+uint8_t ota_ab_swap_state(uint16_t *version_bcd) {
+  ota_ab_flags_t cfg;
+  if (!ota_ab_read(cfg)) {
+    return OTA_SWAP_NONE;
+  }
+  const ota_swap_ext_t *e = (const ota_swap_ext_t *)(OTA_FLAG_ADDRESS + sizeof(ota_ab_flags_t));
+  if (e->magic != OTA_SWAP_MAGIC || e->state < OTA_SWAP_REQUEST || e->state > OTA_SWAP_REVERTED ||
+      e->check != ota_swap_check(*e)) {
+    return OTA_SWAP_NONE;
+  }
+  if (version_bcd) {
+    *version_bcd = (uint16_t)e->tag;
+  }
+  return (uint8_t)e->state;
+}
+
+bool ota_ab_request_swap(uint32_t image_size, uint16_t version_bcd) {
+  const uint32_t rows = (image_size + OTA_FLASH_ROW_SIZE - 1u) / OTA_FLASH_ROW_SIZE;
+  if (!rows || rows > OTA_SWAP_MAX_ROWS) {
+    return false;
+  }
+
+  // Nothing pending as far as the copy scheme goes, the request behind it.
+  ota_ab_flags_t cfg = {};
+  cfg.magic = OTA_AB_MAGIC;
+  cfg.version = OTA_AB_VERSION;
+  cfg.checksum = ota_ab_checksum_words(cfg.active_slot, cfg.pending_slot);
+  cfg.staged_size = image_size;
+  ota_swap_ext_t ext = {};
+  ext.magic = OTA_SWAP_MAGIC;
+  ext.state = OTA_SWAP_REQUEST;
+  ext.rows = rows;
+  ext.tag = version_bcd;
+  ext.check = ota_swap_check(ext);
+
+  uint32_t row[OTA_FLASH_ROW_SIZE / 4];
+  memset(row, 0xFF, sizeof(row));
+  memcpy(row, &cfg, sizeof(cfg));
+  memcpy((uint8_t *)row + sizeof(cfg), &ext, sizeof(ext));
+  if (!ota_program_row(OTA_FLAG_ADDRESS, row)) {
+    return false;
+  }
+  return memcmp((const void *)OTA_FLAG_ADDRESS, row, sizeof(cfg) + sizeof(ext)) == 0;
+}
+
+void ota_ab_boot_check() {
+  uint16_t version = 0;
+  switch (ota_ab_swap_state(&version)) {
+    case OTA_SWAP_TRIAL:
+      log_i("Firmware on trial after an update\r\n");
+      break;
+    case OTA_SWAP_REVERTED:
+      // Left in place: it keeps this station from fetching the same version again.
+      log_w("Update undone by the bootloader, version 0x");
+      log_write_hex(version, 3);
+      log_write("\r\n");
+      break;
+    case OTA_SWAP_REQUEST:
+      // The bootloader did not act on the request - it is older than this
+      // firmware took it for. Clear it, the copy scheme is used from now on.
+      log_w("Update request ignored by the bootloader\r\n");
+      ota_ab_confirm_current();
+      break;
+    default:
+      break;
+  }
 }
 
 bool ota_ab_confirm_current() {

@@ -681,6 +681,7 @@ void tx_service_active_send(){
   if( (time()- send_active > (3500))){
     led_error(1);
     log_w("Send timed out\r\n");
+    ota_lora_note_tx_failed();
     led_status(0);
     send_active =0;
     sleep_allowed = time() + (1);

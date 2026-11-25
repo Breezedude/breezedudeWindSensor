@@ -46,6 +46,47 @@ typedef struct {
   uint32_t staged_size;
 } ota_ab_flags_t;
 
+// --- Update by swap (bootloader 4.2.2 and later, see inc/ota_swap.h there) ---
+//
+// That bootloader exchanges the two slots instead of copying slot 1 over the
+// running firmware, runs the new one on trial and swaps back when it is reset
+// three times without confirming itself. For it the image is staged one row
+// higher than for the copy scheme, the last row of slot 1 is its journal, and
+// the request is the record below, right behind ota_ab_flags_t in the flag
+// row - with nothing pending in ota_ab_flags_t itself, so a bootloader that
+// does not know the swap sees no request at all and starts the old firmware.
+#define OTA_SWAP_STAGE_ADDRESS   (OTA_SLOT1_START + OTA_FLASH_ROW_SIZE)
+#define OTA_SWAP_MAX_ROWS        ((OTA_SLOT1_SIZE / OTA_FLASH_ROW_SIZE) - 2U)
+#define OTA_SWAP_MAX_IMAGE_SIZE  (OTA_SWAP_MAX_ROWS * OTA_FLASH_ROW_SIZE)
+#define OTA_SWAP_MAGIC           0x50415753UL
+// get_bootloader_version_code() of 4.2.2
+#define OTA_SWAP_MIN_BOOTLOADER  ((4U << 12) | (2U << 6) | 2U)
+
+enum : uint8_t {
+  OTA_SWAP_NONE     = 0,
+  OTA_SWAP_REQUEST  = 1,  // written here: swap the staged image in
+  OTA_SWAP_TRIAL    = 2,  // bootloader: this firmware runs unconfirmed
+  OTA_SWAP_REVERT   = 3,  // bootloader: on the way back
+  OTA_SWAP_REVERTED = 4,  // bootloader: the update was undone; tag names its version
+};
+
+typedef struct {
+  uint32_t magic;
+  uint32_t state;
+  uint32_t rows;
+  uint32_t tag;    // version (BCD) of the image the request was for
+  uint32_t check;
+} ota_swap_ext_t;
+
+// True when the bootloader on this board swaps.
+bool ota_ab_swap_supported();
+// Asks the bootloader to swap in the image staged at OTA_SWAP_STAGE_ADDRESS.
+bool ota_ab_request_swap(uint32_t image_size, uint16_t version_bcd);
+// OTA_SWAP_* as the flag row says, OTA_SWAP_NONE without a valid record.
+uint8_t ota_ab_swap_state(uint16_t *version_bcd = nullptr);
+// At boot: says what the bootloader made of the last request.
+void ota_ab_boot_check();
+
 typedef struct {
   uint32_t sequence;
   uint8_t requested_slot;

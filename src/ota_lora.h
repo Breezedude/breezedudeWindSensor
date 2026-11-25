@@ -24,7 +24,42 @@
 // Typically about 1.5 s, worst case about 3.6 s; 5 s leaves margin over the
 // worst case. The previous 15 s was a value from development.
 #ifndef OTA_LORA_RX_WINDOW_MS
-  #define OTA_LORA_RX_WINDOW_MS 5000UL
+  #define OTA_LORA_RX_WINDOW_MS 5500UL
+#endif
+// The first part of that window nobody can answer in: the backend alone waits
+// 1.2 s for other ground stations before it decides. The receiver is switched
+// on for the answer only after this long.
+#ifndef OTA_LORA_RX_DELAY_MS
+  #define OTA_LORA_RX_DELAY_MS 1000UL
+#endif
+// Hold window: after every other HWInfo packet (types 1, 3, 4) the station
+// listens this long for a FANET ACK. A ground station that has an update ready
+// answers at once, without asking the backend; the station then sends its OTA
+// announcement right away instead of at the next full hour. That gives an
+// update eight to ten chances an hour instead of one.
+#ifndef OTA_LORA_HOLD_WINDOW_MS
+  #define OTA_LORA_HOLD_WINDOW_MS 300UL
+#endif
+// Holds answered per 24 h. Each costs an announcement and a listening window,
+// so this only keeps a ground station gone wrong from asking forever.
+#ifndef OTA_LORA_HOLD_MAX_PER_DAY
+  #define OTA_LORA_HOLD_MAX_PER_DAY 15U
+#endif
+// A firmware on trial (bootloader 4.2.2) confirms itself once it has finished
+// a transmission and has been up this long.
+#ifndef OTA_LORA_CONFIRM_AFTER_MS
+  #define OTA_LORA_CONFIRM_AFTER_MS 60000UL
+#endif
+// A firmware on trial whose radio does not work restarts itself, so the
+// bootloader counts the start and goes back after three of them. Only on clear
+// evidence, never because nothing was sent: no radio found, or this many
+// transmissions started and none of them completed - and not before this much
+// uptime, and not on a low battery. See ota_trial_poll().
+#ifndef OTA_LORA_TRIAL_GIVE_UP_MS
+  #define OTA_LORA_TRIAL_GIVE_UP_MS 600000UL
+#endif
+#ifndef OTA_LORA_TRIAL_FAILED_TX
+  #define OTA_LORA_TRIAL_FAILED_TX 3U
 #endif
 // After the ACK the station switches to fast RX mode and waits for the START
 // packet. That only happens when an update really begins - rarely, and with the
@@ -33,8 +68,36 @@
 #ifndef OTA_LORA_START_WAIT_MS
   #define OTA_LORA_START_WAIT_MS 10000UL   // the updater sends START right after its ACK; 15 s was more than it needs
 #endif
+// How long a running session waits for the next chunk. The updater gives up on
+// a chunk after 15 attempts, about 68 s, and tells the station with an ABORT;
+// when that is lost the station used to stay in fast RX for 15 minutes, awake,
+// with the watchdog paused and no weather sent. 90 s covers the updater's
+// longest retry run with margin.
 #ifndef OTA_LORA_SESSION_TIMEOUT_MS
-  #define OTA_LORA_SESSION_TIMEOUT_MS 900000UL
+  #define OTA_LORA_SESSION_TIMEOUT_MS 90000UL
+#endif
+// Earliest answer to a received packet. The updater needs a few milliseconds
+// from the end of its transmission until it listens. A chunk that completes a
+// flash row is answered late enough by the row write alone; one that does not
+// (every fourth at 192 bytes per chunk and 256 per row) was answered at once,
+// and that ACK was lost every time - one second of waiting for each.
+#ifndef OTA_LORA_ACK_TURNAROUND_MS
+  #define OTA_LORA_ACK_TURNAROUND_MS 8UL
+#endif
+// Set by the updater in the START packet's chunk_size field when it can
+// continue a transfer at the sequence number the station answers with. The
+// field is not part of the signed data, and a station that does not know the
+// flag clamps the value to OTA_LORA_MAX_CHUNK.
+#ifndef OTA_LORA_START_FLAG_RESUME
+  #define OTA_LORA_START_FLAG_RESUME 0x8000U
+#endif
+// Error signal on the red LED: this many flashes of this length, with pauses
+// of the same length. Driven from the main loop, which sleeps in between.
+#ifndef OTA_LORA_ERROR_BLINK_COUNT
+  #define OTA_LORA_ERROR_BLINK_COUNT 4U
+#endif
+#ifndef OTA_LORA_ERROR_BLINK_MS
+  #define OTA_LORA_ERROR_BLINK_MS 100UL
 #endif
 #ifndef OTA_LORA_IDLE_DEBUG_MS
   #define OTA_LORA_IDLE_DEBUG_MS 350UL
@@ -81,8 +144,14 @@ void ota_lora_note_hwinfo_tx_started();
 uint32_t ota_lora_next_hwinfo_due_ms();
 void ota_lora_defer_hwinfo_retry(uint32_t delay_ms);
 bool ota_lora_on_tx_complete();
+// A transmission that was started but did not complete (start refused by the
+// chip, or no TX-done within the timeout).
+void ota_lora_note_tx_failed();
 bool ota_lora_poll();
 bool ota_lora_busy();
+// True while an update session has the watchdog switched off. Whoever re-enables
+// the watchdog (sleep(), settings writes) has to leave it off then.
+bool ota_lora_wdt_paused();
 // True while the station only waits for an answer to its OTA HWInfo - not during
 // a running update, where the watchdog is paused and timing matters.
 bool ota_lora_offer_waiting();
@@ -91,3 +160,6 @@ uint32_t ota_lora_offer_ms_left();
 // Offer nonce or session START pending, with nothing to do but listen.
 bool ota_lora_rx_waiting();
 uint32_t ota_lora_rx_wait_ms_left();
+// Milliseconds until the error LED signal changes next, 0 when none runs. The
+// main loop must not go to its long sleep while this is non-zero.
+uint32_t ota_lora_led_wait_ms();

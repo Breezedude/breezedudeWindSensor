@@ -41,6 +41,7 @@ enum : uint8_t {
   OTA_ERR_TIMEOUT     = 0x87u,
   OTA_ERR_RADIO       = 0x88u,
   OTA_ERR_SIGNATURE   = 0x89u,
+  OTA_ERR_POWER       = 0x8Au,  // battery too low to erase and write flash
 };
 
 typedef struct {
@@ -131,7 +132,41 @@ struct ota_session_t {
 };
 
 static ota_session_t s_ota = {};
+
+// Where an interrupted transfer stopped, so the next session for the same
+// image continues there instead of erasing the slot and starting over. Kept in
+// RAM only: after a reset the transfer starts at chunk 0 again.
+struct ota_resume_t {
+  bool valid = false;
+  uint8_t slot = 0;
+  uint16_t chunk_size = 0;
+  uint16_t next_seq = 0;
+  uint16_t page_fill = 0;
+  uint32_t image_size = 0;
+  uint32_t image_crc32 = 0;
+  uint32_t write_addr = 0;
+  uint32_t bytes_written = 0;
+  uint32_t crc32 = 0;
+  uint8_t expected_sha256[32] = {0};
+  ota_sha256_ctx_t sha256 = {};
+  uint8_t page_buf[OTA_FLASH_ROW_SIZE * 2u] = {0};
+};
+static ota_resume_t s_resume = {};
+
 static bool s_ota_wdt_paused = false;
+static bool s_ota_swap = false;            // this session stages for the bootloader's swap
+static bool s_tx_seen = false;             // a transmission was completed since boot
+static uint8_t s_tx_failed = 0;            // transmissions that failed before the first one completed
+static bool s_trial_settled = false;       // the trial was looked at, see ota_trial_poll()
+static bool s_hold_window = false;         // the open window is the short one after a HWInfo
+static bool s_announce_now = false;        // a ground station asked for the announcement
+static uint32_t s_offer_rx_from = 0;       // time() from which the answer to an announcement is listened for
+static uint8_t s_hold_count = 0;           // holds answered since s_hold_day_start
+static uint32_t s_hold_day_start = 0;
+static uint8_t s_last_hwinfo_type = 0;     // debug type of the HWInfo packet prepared last
+static uint32_t s_ota_last_rx_ms = 0;      // millis() when the last packet was read from the radio
+static uint8_t s_err_blink_edges = 0;      // LED changes still to come in the error signal
+static uint32_t s_err_blink_next = 0;      // time() of the next one
 static uint32_t s_ota_chunk_led_until_ms = 0;
 static uint32_t s_ota_loss_led_until_ms = 0;
 static uint32_t s_ota_no_update_cooldown_until = 0;
@@ -296,10 +331,20 @@ static void ota_flash_wait_ready() {
   }
 }
 
+// Feeds the watchdog whenever it actually runs, not by s_ota_wdt_paused: in
+// 1.2.1 sleep() switched it back on after every wake, also while OTA had paused
+// it for the START wait, and with the flag still set nothing fed it - the
+// signature check and the slot erase after START outlasted its 2 s and reset
+// the station before it could acknowledge START (GitHub issue #30). sleep() now
+// leaves a paused watchdog alone; this keeps the feeds right regardless.
 static inline void ota_feed_watchdog() {
-  if(settings.use_wdt && !s_ota_wdt_paused) {
+  if(WDT->CTRL.bit.ENABLE) {
     wdt_reset();
   }
+}
+
+bool ota_lora_wdt_paused() {
+  return s_ota_wdt_paused;
 }
 
 // Blue/status LED: pulses for each chunk that was useful, i.e. accepted in
@@ -321,21 +366,45 @@ static void ota_chunk_led_update() {
     s_ota_chunk_led_until_ms = 0;
     led_status(0);
   }
+  if(s_err_blink_edges) {
+    // The error signal owns the red LED until it is through. It counts in
+    // time(), which goes on while the station sleeps between two changes.
+    if((int32_t)((uint32_t)time() - s_err_blink_next) >= 0) {
+      s_err_blink_edges--;
+      led_error((s_err_blink_edges & 1u) ? 1 : 0); // odd number left: a flash begins, even: a pause
+      if(!s_err_blink_edges) {
+        led_error(0);
+      }
+      s_err_blink_next = (uint32_t)time() + OTA_LORA_ERROR_BLINK_MS;
+    }
+    return;
+  }
   if(s_ota_loss_led_until_ms && (int32_t)(millis() - s_ota_loss_led_until_ms) >= 0) {
     s_ota_loss_led_until_ms = 0;
     led_error(0);
   }
 }
 
-static void ota_signal_error_hold() {
+// Starts the error signal: OTA_LORA_ERROR_BLINK_COUNT short flashes of the red
+// LED. Nothing waits for it; ota_chunk_led_update() switches the LED from the
+// main loop, which sleeps between the changes (see ota_lora_led_wait_ms()).
+// It replaced 1.5 s of steady light with the station held awake - after every
+// OTA window nobody answered, once an hour.
+static void ota_signal_error_blink() {
   s_ota_chunk_led_until_ms = 0;
   s_ota_loss_led_until_ms = 0;
   led_status(0);
   led_error(1);
-  ota_feed_watchdog();
-  delay(1500);
-  ota_feed_watchdog();
-  led_error(0);
+  s_err_blink_edges = (uint8_t)(OTA_LORA_ERROR_BLINK_COUNT * 2u - 1u);
+  s_err_blink_next = (uint32_t)time() + OTA_LORA_ERROR_BLINK_MS;
+}
+
+uint32_t ota_lora_led_wait_ms() {
+  if(!s_err_blink_edges) {
+    return 0;
+  }
+  const int32_t left = (int32_t)(s_err_blink_next - (uint32_t)time());
+  return left > 0 ? (uint32_t)left : 1u;
 }
 
 static void ota_signal_success_sequence() {
@@ -514,12 +583,27 @@ static bool __attribute__((unused)) ota_append_image_data(const uint8_t *data, s
   return true;
 }
 
+// SHA-256 over the image as it stands in flash, row by row so the watchdog is
+// fed in between.
+static bool __attribute__((unused)) ota_slot_matches_sha256(uint32_t base, uint32_t size, const uint8_t *expected) {
+  ota_sha256_ctx_t ctx = {};
+  uint8_t digest[32] = {0};
+  ota_sha256_init(&ctx);
+  for(uint32_t off = 0; off < size; off += OTA_FLASH_ROW_SIZE) {
+    const uint32_t n = min((uint32_t)OTA_FLASH_ROW_SIZE, size - off);
+    ota_sha256_update(&ctx, (const uint8_t *)(base + off), n);
+    ota_feed_watchdog();
+  }
+  ota_sha256_final(&ctx, digest);
+  return memcmp(digest, expected, sizeof(digest)) == 0;
+}
+
 static bool __attribute__((unused)) ota_candidate_valid(uint32_t app_base) {
   uint32_t stack_ptr = *(uint32_t *)app_base;
   uint32_t reset_vec = *(uint32_t *)(app_base + 4u);
   bool stack_ok = (stack_ptr >= 0x20000000u) && (stack_ptr <= 0x20008000u) && ((stack_ptr & 0x3u) == 0u);
   bool reset_ok_direct = (reset_vec & 1u) && (reset_vec >= app_base) && (reset_vec < OTA_FLASH_END);
-  bool reset_ok_generic = (app_base == OTA_SLOT1_START) && (reset_vec & 1u) &&
+  bool reset_ok_generic = (app_base >= OTA_SLOT1_START) && (reset_vec & 1u) &&
                           (reset_vec >= OTA_SLOT0_START) && (reset_vec < (OTA_SLOT0_START + OTA_SLOT0_SIZE));
   return stack_ok && (reset_ok_direct || reset_ok_generic);
 }
@@ -571,9 +655,42 @@ static void ota_reset_state(uint8_t status) {
   s_ota.last_progress_pct = 0;
   s_ota_chunk_led_until_ms = 0;
   s_ota_loss_led_until_ms = 0;
+  s_err_blink_edges = 0;
+  s_hold_window = false;
+  s_offer_rx_from = 0;
   led_error(0);
   led_status(0);
   memset(s_ota.page_buf, 0xFF, sizeof(s_ota.page_buf));
+}
+
+// Called when a session ends without the image being complete. A transfer that
+// merely stopped - the updater gave up on a chunk, or went silent - is kept for
+// the next session; one that ended on an error of its own is not, its slot
+// content cannot be trusted.
+static void ota_resume_note_abort(uint8_t status) {
+  if(!s_ota.active || s_ota.status != OTA_STATE_RX) {
+    return; // no transfer was running: an earlier one stays as it is
+  }
+  if(status != OTA_ERR_TIMEOUT || s_ota.next_seq == 0u) {
+    s_resume.valid = false;
+    return;
+  }
+  s_resume.slot = s_ota.inactive_slot;
+  s_resume.chunk_size = s_ota.chunk_size;
+  s_resume.next_seq = s_ota.next_seq;
+  s_resume.page_fill = s_ota.page_fill;
+  s_resume.image_size = s_ota.image_size;
+  s_resume.image_crc32 = s_ota.image_crc32;
+  s_resume.write_addr = s_ota.write_addr;
+  s_resume.bytes_written = s_ota.bytes_written;
+  s_resume.crc32 = s_ota.crc32;
+  memcpy(s_resume.expected_sha256, s_ota.expected_sha256, sizeof(s_resume.expected_sha256));
+  s_resume.sha256 = s_ota.sha256;
+  memcpy(s_resume.page_buf, s_ota.page_buf, sizeof(s_resume.page_buf));
+  s_resume.valid = true;
+  log_write("OTA transfer kept for resume at seq=");
+  log_write((uint32_t)s_resume.next_seq);
+  log_write("\r\n");
 }
 
 static bool ota_apply_radio_mode(bool fast_mode) {
@@ -665,8 +782,9 @@ static void ota_abort_session(uint8_t status) {
   log_write(" t=");
   log_write(ota_elapsed_ms());
   log_write("ms\r\n");
-  ota_signal_error_hold();
+  ota_resume_note_abort(status);
   ota_reset_state(status);
+  ota_signal_error_blink();
   if(restore) {
     ota_apply_radio_mode(false);
   }
@@ -698,6 +816,12 @@ static bool ota_send_ack(uint8_t status) {
   }
 
   ota_feed_watchdog();
+  // Not before the updater listens, see OTA_LORA_ACK_TURNAROUND_MS. A proactive
+  // resend comes long after the last packet and is not held back.
+  const uint32_t since_rx_ms = millis() - s_ota_last_rx_ms;
+  if(since_rx_ms < OTA_LORA_ACK_TURNAROUND_MS) {
+    delay(OTA_LORA_ACK_TURNAROUND_MS - since_rx_ms);
+  }
   dis_rx_sleep();
   int state = radio_phy->transmit((uint8_t *)&ack, sizeof(ack));
   if(state != RADIOLIB_ERR_NONE) {
@@ -752,7 +876,16 @@ static bool ota_begin_session(const ota_offer_pkt_t &pkt) {
   if(s_ota.inactive_slot == 1u && s_ota.slot_size > OTA_MAX_IMAGE_SIZE) {
     s_ota.slot_size = OTA_MAX_IMAGE_SIZE;
   }
-  s_ota.chunk_size = pkt.chunk_size ? min((uint16_t)OTA_LORA_MAX_CHUNK, pkt.chunk_size) : (uint16_t)OTA_LORA_MAX_CHUNK;
+  // A bootloader that swaps wants the image one row higher and keeps the last
+  // row of the slot for itself, see ota_ab.h.
+  s_ota_swap = s_ota.inactive_slot == 1u && ota_ab_swap_supported();
+  if(s_ota_swap) {
+    s_ota.slot_base = OTA_SWAP_STAGE_ADDRESS;
+    s_ota.slot_size = OTA_SWAP_MAX_IMAGE_SIZE;
+  }
+  const bool updater_resumes = (pkt.chunk_size & OTA_LORA_START_FLAG_RESUME) != 0u;
+  const uint16_t offered_chunk = (uint16_t)(pkt.chunk_size & (uint16_t)~OTA_LORA_START_FLAG_RESUME);
+  s_ota.chunk_size = offered_chunk ? min((uint16_t)OTA_LORA_MAX_CHUNK, offered_chunk) : (uint16_t)OTA_LORA_MAX_CHUNK;
   s_ota.target_version_bcd = pkt.target_version_bcd;
   s_ota.image_size = pkt.image_size;
   s_ota.image_crc32 = pkt.image_crc32;
@@ -778,6 +911,14 @@ static bool ota_begin_session(const ota_offer_pkt_t &pkt) {
     return false;
   }
 
+  // The version the bootloader took back after it would not run: not again.
+  uint16_t undone = 0;
+  if(ota_ab_swap_state(&undone) == OTA_SWAP_REVERTED && undone == pkt.target_version_bcd) {
+    ota_send_ack(OTA_ERR_IMAGE);
+    ota_abort_session(OTA_ERR_IMAGE);
+    return false;
+  }
+
   if(!ota_verify_manifest_signature(pkt)) {
     log_w("OTA signature invalid on device\r\n");
     ota_send_ack(OTA_ERR_SIGNATURE);
@@ -785,7 +926,40 @@ static bool ota_begin_session(const ota_offer_pkt_t &pkt) {
     return false;
   }
 
-  if(!ota_flash_erase_range(s_ota.slot_base, s_ota.image_size)) {
+  // No erasing and writing flash on a battery that already switched the sensor
+  // off: the transfer keeps the station awake for minutes, and the bootloader
+  // rewrites the whole application afterwards.
+  if(undervoltage) {
+    log_w("OTA refused, battery too low\r\n");
+    ota_send_ack(OTA_ERR_POWER);
+    ota_abort_session(OTA_ERR_POWER);
+    return false;
+  }
+
+  // The same image as the transfer that was interrupted, and an updater that
+  // can continue it: take up where it stopped. The slot keeps what was written,
+  // the checksums and the unwritten rest of the last row come from the record.
+  const bool resume = updater_resumes && s_resume.valid &&
+                      s_resume.slot == s_ota.inactive_slot &&
+                      s_resume.chunk_size == s_ota.chunk_size &&
+                      s_resume.image_size == s_ota.image_size &&
+                      s_resume.image_crc32 == s_ota.image_crc32 &&
+                      memcmp(s_resume.expected_sha256, s_ota.expected_sha256, sizeof(s_resume.expected_sha256)) == 0;
+  s_resume.valid = false; // either taken over now or overwritten by the erase
+  if(resume) {
+    s_ota.next_seq = s_resume.next_seq;
+    s_ota.page_fill = s_resume.page_fill;
+    s_ota.write_addr = s_resume.write_addr;
+    s_ota.bytes_written = s_resume.bytes_written;
+    s_ota.crc32 = s_resume.crc32;
+    s_ota.sha256 = s_resume.sha256;
+    memcpy(s_ota.page_buf, s_resume.page_buf, sizeof(s_ota.page_buf));
+    log_write("OTA resuming at seq=");
+    log_write((uint32_t)s_ota.next_seq);
+    log_write(" bytes=");
+    log_write((uint32_t)s_ota.bytes_written);
+    log_write("\r\n");
+  } else if(!ota_flash_erase_range(s_ota.slot_base, s_ota.image_size)) {
     ota_send_ack(OTA_ERR_FLASH);
     ota_abort_session(OTA_ERR_FLASH);
     return false;
@@ -824,8 +998,80 @@ static bool ota_process_fanet_ack(const uint8_t *data, size_t len) {
     return false;
   }
 
+  if(s_hold_window) {
+    // Answer to an ordinary HWInfo: a ground station has an update ready and
+    // wants the announcement now. The usual exchange starts from there.
+    s_hold_count++;
+    ota_reset_state(OTA_STATE_IDLE);
+    s_announce_now = true;
+    log_d("OTA hold\r\n");
+    if(settings.lora_smart_rcv) {
+      en_rx_sleep();
+    } else {
+      radio_sleep();
+    }
+    return true;
+  }
+
   log_d("OTA nonce RX mode end (FANET ACK received)\r\n");
   return ota_enter_update_mode();
+}
+
+// Whether another hold may be answered today.
+static bool ota_hold_allowed() {
+  const uint32_t now = (uint32_t)time();
+  if(!s_hold_day_start || (uint32_t)(now - s_hold_day_start) >= 86400000UL) {
+    s_hold_day_start = now | 1u;
+    s_hold_count = 0;
+  }
+  return s_hold_count < OTA_LORA_HOLD_MAX_PER_DAY;
+}
+
+// A firmware the bootloader runs on trial confirms itself here: the radio has
+// completed a transmission and the station has been up for a minute without a
+// reset. Nothing a ground station has to take part in. Without this the
+// bootloader swaps the previous firmware back after three starts.
+//
+// The other way round it is careful not to fail a firmware that works: a
+// station can stay quiet for a long time for good reasons (low battery, a
+// busy channel, its send schedule), and with a reset for that the bootloader
+// would take back a good update. So it restarts only on evidence that the
+// radio is broken: none was found, or OTA_LORA_TRIAL_FAILED_TX transmissions
+// were started and none completed. Not before OTA_LORA_TRIAL_GIVE_UP_MS, and
+// never below the undervoltage threshold. One completed transmission ends the
+// question for good. A firmware that hangs is reset by the watchdog anyway.
+static void ota_trial_poll() {
+  if(s_trial_settled || ota_lora_busy()) {
+    return;
+  }
+  const uint32_t up = (uint32_t)time();
+  if(s_tx_seen) {
+    if(up < OTA_LORA_CONFIRM_AFTER_MS) {
+      return;
+    }
+    s_trial_settled = true;
+    if(ota_ab_swap_state() == OTA_SWAP_TRIAL) {
+      ota_ab_confirm_current();
+      log_i("Firmware confirmed\r\n");
+    }
+    return;
+  }
+  const bool radio_broken = !radio_phy || s_tx_failed >= OTA_LORA_TRIAL_FAILED_TX;
+  if(up < OTA_LORA_TRIAL_GIVE_UP_MS || undervoltage || !radio_broken) {
+    return;
+  }
+  s_trial_settled = true;
+  if(ota_ab_swap_state() == OTA_SWAP_TRIAL) {
+    log_w("Firmware on trial, radio not working: restart\r\n");
+    log_flush();
+    NVIC_SystemReset();
+  }
+}
+
+void ota_lora_note_tx_failed() {
+  if(!s_tx_seen && s_tx_failed < 255u) {
+    s_tx_failed++;
+  }
 }
 
 // Process config update packet (higher priority than OTA firmware updates)
@@ -1073,6 +1319,16 @@ static bool ota_process_finish(const uint8_t *data, size_t len) {
     return true;
   }
 
+  // The checksums above cover what was received. What the bootloader will copy
+  // is what the flash holds, so that is read back and hashed once more: a row
+  // that did not take its data would otherwise only show after the reboot.
+  if(!ota_slot_matches_sha256(s_ota.slot_base, s_ota.image_size, s_ota.expected_sha256)) {
+    log_w("OTA flash content does not match the image\r\n");
+    ota_send_ack(OTA_ERR_FLASH);
+    ota_abort_session(OTA_ERR_FLASH);
+    return true;
+  }
+
   if(!ota_candidate_valid(s_ota.slot_base)) {
     const uint32_t stack_ptr = *(uint32_t *)s_ota.slot_base;
     const uint32_t reset_vec = *(uint32_t *)(s_ota.slot_base + 4u);
@@ -1115,7 +1371,8 @@ static bool ota_process_finish(const uint8_t *data, size_t len) {
 
   ota_ab_log_state("finish-pre-request");
 
-  if(!ota_ab_request_slot(s_ota.inactive_slot, s_ota.image_size)) {
+  if(!(s_ota_swap ? ota_ab_request_swap(s_ota.image_size, s_ota.target_version_bcd)
+                  : ota_ab_request_slot(s_ota.inactive_slot, s_ota.image_size))) {
     log_write("OTA request slot failed target=");
     log_write((uint32_t)s_ota.inactive_slot);
     log_write("\r\n");
@@ -1232,13 +1489,18 @@ void ota_lora_prepare_hwinfo(hwInfoData &info) {
                                                                   : OTA_HWINFO_DYNAMIC_INTERVAL_S) * 1000u;
   const bool dynamic_due = ota_hwinfo_due(now_ms, s_hwinfo_last_dynamic_ts, dynamic_interval_ms);
   const bool ota_due = settings.ota_enable &&
+                       !undervoltage && // an update would be refused anyway, see ota_begin_session()
                        !ota_no_update_cooldown_active() &&
                        ota_hwinfo_due(now_ms, s_hwinfo_last_ota_ts, OTA_HWINFO_OTA_INTERVAL_S * 1000u);
   const bool static_due = ota_hwinfo_due(now_ms, s_hwinfo_last_static_ts, OTA_HWINFO_STATIC_INTERVAL_S * 1000u);
   const bool repeater_due = settings.repeater &&
                             ota_hwinfo_due(now_ms, s_hwinfo_last_repeater_ts, OTA_HWINFO_REPEATER_INTERVAL_S * 1000u);
 
-  if(dynamic_due) {
+  // An announcement a ground station asked for goes out before anything else.
+  const bool announce_now = s_announce_now && settings.ota_enable && !undervoltage;
+  s_announce_now = false;
+
+  if(dynamic_due && !announce_now) {
     info.debug_type = HWINFO_DEBUG_DYNAMIC;
     info.debug_dynamic.vbatt_mv = (uint16_t)constrain(lroundf(sensor.batt_volt * 1000.0f), 0L, 65535L);
     info.debug_dynamic.batt_perc = (uint8_t)constrain(sensor.batt_perc, 0, 100);
@@ -1249,7 +1511,7 @@ void ota_lora_prepare_hwinfo(hwInfoData &info) {
     info.debug_dynamic.lbt_counter = state.lbt_counter;
     info.debug_dynamic.resets = reset_history_code();
     s_hwinfo_last_dynamic_ts = now_ms;
-  } else if(ota_due) {
+  } else if(ota_due || announce_now) {
     info.debug_type = HWINFO_DEBUG_OTA;
     info.debug_ota.version_bcd = s_ota.current_version_bcd;
     info.debug_ota.nonce = ota_next_nonce();
@@ -1279,6 +1541,7 @@ void ota_lora_prepare_hwinfo(hwInfoData &info) {
     fill_repeater_report(info);
     s_hwinfo_last_repeater_ts = now_ms;
   }
+  s_last_hwinfo_type = info.debug_type;
 }
 
 uint32_t ota_lora_next_hwinfo_due_ms() {
@@ -1297,6 +1560,10 @@ uint32_t ota_lora_next_hwinfo_due_ms() {
     due_ms = min(due_ms, ota_hwinfo_due_in_ms(now_ms, s_hwinfo_last_repeater_ts, OTA_HWINFO_REPEATER_INTERVAL_S * 1000u));
   }
 
+  if(s_announce_now) {
+    due_ms = 0;
+  }
+
   if(s_hwinfo_retry_not_before_ms && (int32_t)(now_ms - s_hwinfo_retry_not_before_ms) < 0) {
     const uint32_t retry_wait_ms = (uint32_t)(s_hwinfo_retry_not_before_ms - now_ms);
     due_ms = max(due_ms, retry_wait_ms);
@@ -1311,22 +1578,37 @@ void ota_lora_defer_hwinfo_retry(uint32_t delay_ms) {
 
 void ota_lora_note_hwinfo_tx_started() {
   s_hwinfo_retry_not_before_ms = 0;
-  if(!radio_phy || s_ota.active || !s_last_hwinfo_was_ota || ota_no_update_cooldown_active() || !settings.ota_enable) {
+  if(!radio_phy || s_ota.active || ota_no_update_cooldown_active() || !settings.ota_enable || undervoltage) {
     return;
   }
-  s_last_hwinfo_was_ota = false;
+  if(s_last_hwinfo_was_ota) {
+    s_last_hwinfo_was_ota = false;
+    s_hold_window = false;
+  } else if(s_last_hwinfo_type != 0u && ota_hold_allowed()) {
+    s_hold_window = true; // the short window, see OTA_LORA_HOLD_WINDOW_MS
+  } else {
+    return;
+  }
   s_ota.offer_pending = true;
   s_ota.status = OTA_STATE_WAIT;
 }
 
 bool ota_lora_on_tx_complete() {
+  s_tx_seen = true;
   if(!s_ota.offer_pending) {
     return false;
   }
+  if(s_hold_window) {
+    s_ota.deadline = time() + OTA_LORA_HOLD_WINDOW_MS;
+    en_rx_sleep();
+    return true;
+  }
+  // After an announcement nothing can come for a while: leave the radio to
+  // the caller (off, or receiving as a repeater does anyway) and switch to
+  // listening in ota_lora_poll() when the delay is over.
   s_ota.deadline = time() + OTA_LORA_RX_WINDOW_MS;
-  log_d("OTA nonce RX mode start\r\n");
-  en_rx_sleep();
-  return true;
+  s_offer_rx_from = ((uint32_t)time() + OTA_LORA_RX_DELAY_MS) | 1u;
+  return false;
 }
 
 bool ota_lora_busy() {
@@ -1356,13 +1638,25 @@ uint32_t ota_lora_rx_wait_ms_left() {
   if(!ota_lora_rx_waiting() || time_reached(s_ota.deadline)) {
     return 0;
   }
+  if(s_offer_rx_from) {
+    // sleep only up to the moment the receiver has to be switched on
+    const int32_t until_rx = (int32_t)(s_offer_rx_from - (uint32_t)time());
+    return until_rx > 0 ? (uint32_t)until_rx : 0u;
+  }
   return s_ota.deadline - (uint32_t)time();
 }
 
 bool ota_lora_poll() {
   ota_chunk_led_update();
+  ota_trial_poll();
   if(!ota_lora_busy()) {
     return false;
+  }
+
+  if(s_offer_rx_from && (int32_t)((uint32_t)time() - s_offer_rx_from) >= 0) {
+    s_offer_rx_from = 0;
+    log_d("OTA nonce RX mode start\r\n");
+    en_rx_sleep();
   }
 
   // Simplified non-verbose USB progress summary: print the currently
@@ -1380,6 +1674,16 @@ bool ota_lora_poll() {
   // A packet that arrived just before the window closed is still handled: the
   // MCU may have slept right up to the deadline and only now gets to it.
   if(time_reached(s_ota.deadline) && !loraReceivedFlag) {
+    if(s_hold_window && !s_ota.active) {
+      // The usual end of a hold window: nobody wanted anything. No signal, no log.
+      ota_reset_state(OTA_STATE_IDLE);
+      if(settings.lora_smart_rcv) {
+        en_rx_sleep();
+      } else {
+        radio_sleep();
+      }
+      return false;
+    }
     const bool nonce_wait_timeout = s_ota.offer_pending && !s_ota.active;
     uint8_t status = s_ota.active ? OTA_ERR_TIMEOUT : OTA_STATE_IDLE;
     if(nonce_wait_timeout) {
@@ -1438,6 +1742,7 @@ bool ota_lora_poll() {
     return true;
   }
 
+  s_ota_last_rx_ms = millis();
   s_ota.last_rx_snr = radio_phy->getSNR();
   s_ota.last_rx_rssi = radio_phy->getRSSI();
 
@@ -1480,5 +1785,6 @@ bool ota_lora_offer_waiting() { return false; }
 uint32_t ota_lora_offer_ms_left() { return 0; }
 bool ota_lora_rx_waiting() { return false; }
 uint32_t ota_lora_rx_wait_ms_left() { return 0; }
+uint32_t ota_lora_led_wait_ms() { return 0; }
 
 #endif

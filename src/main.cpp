@@ -104,6 +104,7 @@ void setup(){
   log_i("\r\n");
   log_ota_boot_diagnostics();
   log_ota_reboot_trace();
+  ota_ab_boot_check();
 
   
   //printf("code end: %p\n", (void *)(&__etext));
@@ -364,9 +365,14 @@ loopcounter++;
   tx_run_jobs();
   tx_service_active_send();
 
+  // While an OTA window or session runs the radio belongs to ota_lora_poll().
+  // It returns false whenever no packet is waiting - and a chunk that came in
+  // after its check, during its logging, was then read here as a FANET packet:
+  // gone for the update (the updater resent it after 4 s, or a lost FINISH
+  // ended the session) and queued to be forwarded as FANET.
   if(!tx_send_in_progress() && ota_lora_poll()) {
     sleep_allowed = time() + 1;
-  } else if(settings.lora_smart_rcv || settings.repeater){
+  } else if(!ota_lora_busy() && (settings.lora_smart_rcv || settings.repeater)){
     if(fanet_rx() && !tx_send_in_progress()) {
       // readData() in fanet_rx() left radio in standby; re-arm RX now that we
       // know no TX is in progress (avoids clearing the TX-done DIO1 handler).
@@ -403,8 +409,19 @@ loopcounter++;
     }
   }
 
+  // The OTA error signal on the red LED: sleep from one change to the next
+  // instead of holding the station awake, and keep the long sleep below away
+  // until it is through - nothing would switch the LED off in there.
+  if(!tx_send_in_progress() && !ota_lora_busy()){
+    const uint32_t led_left = ota_lora_led_wait_ms();
+    if(led_left >= OTA_OFFER_SLEEP_MIN_MS){
+      rtc_sleep_cfg(led_left);
+      sleep(false);
+    }
+  }
+
 // Check if everything is done --> sleep
-  if(!state.analog_test_mode && !tx_send_in_progress() && !ota_lora_busy() && !boot_usb_hold_active && !console_line_pending() && sleep_allowed && time_reached(sleep_allowed) && (time() > 2500)){ // allow sleep after 2500 ms to get a chance to detect USB / CDC commands
+  if(!state.analog_test_mode && !tx_send_in_progress() && !ota_lora_busy() && !ota_lora_led_wait_ms() && !boot_usb_hold_active && !console_line_pending() && sleep_allowed && time_reached(sleep_allowed) && (time() > 2500)){ // allow sleep after 2500 ms to get a chance to detect USB / CDC commands
     go_sleep();
   }
 
