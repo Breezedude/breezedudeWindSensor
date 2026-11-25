@@ -995,6 +995,15 @@ void stop_pulse_counter()
 
 
 void setup_rtc_time_counter(){
+  // Already running: leave it alone. RESET=1 runs setup() again without a
+  // reset, and the CTRLA write below disables and restarts TC4 from zero. The
+  // next elapsed_time_counter() then took "0 minus the old count" for the sleep
+  // time, and time() jumped back by the whole uptime - the last weather packet
+  // and barometer reading lay in the future ("next weather in 3028 s").
+  // The APB clock is checked first: TC4 cannot be read before it is on.
+  if((PM->APBCMASK.reg & PM_APBCMASK_TC4) && TC4->COUNT32.CTRLA.bit.ENABLE){
+    return;
+  }
   // Ensure GCLK6 is initialized before routing it to TC4/TC5. Without this,
   // startup can stall here on cold boot when WDT setup has been skipped.
   configGCLK6(false);
