@@ -114,6 +114,9 @@ bool sensor_power_is_on();
 // Test override for the sensor supply: -1 automatic, 0 forced off, 1 forced on.
 // Runtime only - it is deliberately not stored, so a reset undoes it.
 void set_sensor_power_override(int8_t mode);
+// Gate ramp when switching a sensor on, boards before 2.5: length in ms (0 = off)
+// and, when not 0, the first on time in loop passes of about 0.1 us.
+void set_sensor_ramp(uint16_t ms, uint16_t min_loops);
 int8_t get_sensor_power_override();
 void read_batt_perc();
 // One sample of the battery divider on a given ADC pin, volts; the spread of
@@ -134,6 +137,9 @@ int read_wsxx();
 // from the block period measured by read_wsxx(). 0 when that is already now.
 uint32_t wsxx_sleep_before_next_block_ms();
 int read_ws85_uart();
+// Plans the switch of a WS85 that was just powered to 115200 baud for after its
+// boot, and starts the count of failed reads over.
+void ws85_baud_sync_after_power_on();
 
 bool init_baro();
 void read_baro();

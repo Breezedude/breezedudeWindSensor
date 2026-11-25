@@ -229,14 +229,27 @@ static void test_lora(){
   test_lora_rx();
 }
 
-static void test_ws85(){
-  const auto type = settings.sensor_type;
+// The sensor is switched on before the other steps, so it boots while they run
+// instead of making its own step wait for that. On boards before 2.5 this needs the
+// gate ramp in switch_sensor_power(): switched on at once, the WS85 broke off the
+// USB connection.
+static Sensor st_ws85_prev_type = s_invalid;
+static uint32_t st_ws85_on_ms = 0;
+
+static void ws85_power_up(){
+  st_ws85_prev_type = settings.sensor_type;
   settings.sensor_type = s_WS85_UART;
   set_sensor_power_override(1);
   ws85uart.begin(1);
-  ws85uart.set_baud_115200();
+  // Also when the sensor already had power: the count of failed reads from before
+  // the test must not hold back the switch to 115200.
+  ws85_baud_sync_after_power_on();
+  st_ws85_on_ms = millis();
+}
 
-  const uint32_t start = millis();
+// The time runs from switching the sensor on.
+static void test_ws85(){
+  const uint32_t start = st_ws85_on_ms;
   bool ok = false;
   while(!ok && (millis() - start) < ST_WS85_TIMEOUT_MS){
     st_blink();
@@ -248,7 +261,7 @@ static void test_ws85(){
 
   set_sensor_power_override(0);
   set_sensor_power_override(-1);
-  settings.sensor_type = type;
+  settings.sensor_type = st_ws85_prev_type;
 
   char line[72];
   snprintf(line, sizeof(line), "{\"t\":\"ws85\",\"ok\":%d,\"ms\":%lu,\"t_dc\":%ld}",
@@ -274,6 +287,7 @@ static void selftest_run(){
            uuid.c_str(), settings_ok ? 1 : 0, st_with_ws85 ? 1 : 0);
   st_print(line);
 
+  if(st_with_ws85){ ws85_power_up(); }
   test_hw();
   test_charge();
   test_batt();

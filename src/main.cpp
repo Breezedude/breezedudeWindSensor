@@ -224,9 +224,9 @@ void setup(){
         //log_i("Setup WS85\r\n");
 
         ws85uart.begin(div_cpu);
-        // Keep the current sensor baud on boot; a forced switch here can stall
-        // startup on boards that already stream correctly or are still powering up.
-        ws85uart.set_baud_115200();
+        // No baud switch here: the sensor has only just been switched on and is
+        // still booting. switch_sensor_power() planned it for later, see
+        // ws85_baud_sync_after_power_on().
         //ws85uart.setAutoSendInterval(8500);
       }
     } else if(settings.sensor_type == s_DAVIS6410){

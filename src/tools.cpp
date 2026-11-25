@@ -834,6 +834,16 @@ static bool cmd_time_skip(const char *v){
  * Runtime only, deliberately not a stored setting - a reset returns the station
  * to automatic, so a forgotten test cannot strand a station with a dead sensor.
  */
+static bool cmd_ws_ramp(const char *v){
+  char *rest = nullptr;
+  const uint16_t ms = (uint16_t)strtoul(v, &rest, 10);
+  const uint16_t first = (rest && *rest == ',') ? (uint16_t)strtoul(rest + 1, nullptr, 10) : 0;
+  set_sensor_ramp(ms, first);
+  log_i("WS_RAMP ms ", (uint32_t)ms);
+  log_flush();
+  return true;
+}
+
 static bool cmd_ws_power(const char *v){
   if(v[0] == 'A' || v[0] == 'a' || v[0] == '-'){
     set_sensor_power_override(-1);
@@ -968,6 +978,7 @@ static const SettingEntry setting_table[] = {
   {"BOOTLOADER",                 cmd_bootloader,  SETTING_CMD}, // restart into UF2
   {"TIME_SKIP",                  cmd_time_skip,   SETTING_CMD}, // seconds, for wrap tests
   {"WS_POWER",                   cmd_ws_power,    SETTING_CMD}, // 0/1/A, sensor supply
+  {"WS_RAMP",                    cmd_ws_ramp,     SETTING_CMD}, // ms[,first on time], see sensors.cpp
   {"SLEEPQUIET",                 cmd_sleep_quiet, SETTING_CMD}, // bitmask, pins idle in standby
   {"GET_UUID",                   cmd_get_uuid,    SETTING_CMD},
   {"SLEEP",                      cmd_sleep,       SETTING_CMD},

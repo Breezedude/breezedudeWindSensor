@@ -58,6 +58,52 @@ static bool current_power_state = false;
 
 bool sensor_power_is_on(){ return current_power_state; }
 
+// Boards before 2.5 have nothing between the P-FET and the sensor. Switched on at
+// once, a WS85 pulls its input capacitance up through it with a current that drops
+// the board's own supply: the USB connection breaks off, the self-test hung. From
+// 2.5 on a 10 ohm resistor in the sensor supply limits that. Here the gate is
+// pulsed instead: in each period of 50 us it is on for a short time, with
+// interrupts off so that nothing can stretch it, and the on time grows with the
+// square of the elapsed share of the ramp - very short at first, while the
+// capacitance is empty and every pulse draws the most. Then the gate stays on.
+//
+// The ramp can be tuned at run time for measuring with the PPK: WS_RAMP=<ms> sets
+// its length (0 switches it off), WS_RAMP=<ms>,<n> also the first on time in
+// loop passes of about 0.1 us. WS_POWER=0 / WS_POWER=1 then switch the sensor.
+#define SENSOR_RAMP_PERIOD_US 50u
+static uint16_t sensor_ramp_ms = 100;
+static uint16_t sensor_ramp_min_loops = 2;
+// Loop passes per period at 48 MHz, about four cycles each - only roughly, the
+// pulses grow to the whole period by the end anyway.
+#define SENSOR_RAMP_PERIOD_LOOPS (SENSOR_RAMP_PERIOD_US * 12u)
+
+void set_sensor_ramp(uint16_t ms, uint16_t min_loops){
+  sensor_ramp_ms = ms;
+  if(min_loops){ sensor_ramp_min_loops = min_loops; }
+}
+
+static void sensor_power_ramp(){
+  if(!sensor_ramp_ms){ return; }
+  PortGroup *port = &PORT->Group[g_APinDescription[PIN_PS_WS].ulPort];
+  const uint32_t mask = 1ul << g_APinDescription[PIN_PS_WS].ulPin;
+  port->OUTSET.reg = mask;   // gate high: sensor off, before the pin drives
+  port->DIRSET.reg = mask;
+  const uint32_t periods = (uint32_t)sensor_ramp_ms * 1000u / SENSOR_RAMP_PERIOD_US;
+  uint32_t period_start = micros();
+  for(uint32_t i = 0; i < periods; i++){
+    const uint32_t share = (i * 1024u) / periods;                // 0..1023
+    uint32_t loops = sensor_ramp_min_loops +
+                     (SENSOR_RAMP_PERIOD_LOOPS * share * share) / (1024u * 1024u);
+    __disable_irq();
+    port->OUTCLR.reg = mask; // on
+    while(loops--){ __asm__ volatile("nop"); }
+    port->OUTSET.reg = mask; // off
+    __enable_irq();
+    while((uint32_t)(micros() - period_start) < SENSOR_RAMP_PERIOD_US){}
+    period_start += SENSOR_RAMP_PERIOD_US;
+  }
+}
+
 void switch_sensor_power(bool state){
   const bool uses_uart = sensor_uses_uart();
   if(bod33_sensor_cut){
@@ -83,6 +129,8 @@ void switch_sensor_power(bool state){
     // UART sensors, which stay powered: the Davis supply is switched for every
     // direction reading and has no input capacitance worth the wait.
     if(uses_uart){ SYSCTRL->INTENCLR.reg = SYSCTRL_INTENCLR_BOD33DET; }
+    // Not for the Davis: its supply is switched for every direction reading.
+    if(settings.sensor_type != s_DAVIS6410 && hw_version() == HW_LEGACY){ sensor_power_ramp(); }
     pinMode(PIN_PS_WS,OUTPUT);
     digitalWrite(PIN_PS_WS, 0);
     if(uses_uart){
@@ -102,6 +150,7 @@ void switch_sensor_power(bool state){
       SENSOR_UART.begin(115200 * div_cpu);
       log_d("WS sensor power ON\r\n");
     }
+    if(settings.sensor_type == s_WS85_UART){ ws85_baud_sync_after_power_on(); }
   }
   if(!state && current_power_state){ // turn off
     current_power_state = false;
@@ -917,13 +966,33 @@ int read_wsxx(){
 
 
 
+// The WS85 falls back to 9600 baud after every loss of power and has to be told
+// 115200 again. Told right after switching on, while it still boots, it missed
+// that and kept sending at 9600, which reads as nothing but CRC errors here - and
+// there was only one more attempt, at the 20th failed read, under a millisecond
+// later when idle. So the first switch now waits for the boot, and while no frame
+// arrives it is repeated at growing intervals: a sensor that is not there should
+// not cost the 50 ms of a switch every few seconds for good.
+#define WS85_BOOT_MS        1500u   // not measured; the repeats cover a slower sensor
+#define WS85_SYNC_FIRST_MS  2000u
+#define WS85_SYNC_MAX_MS   60000u
+static uint32_t ws85_sync_due = 0;   // time() of the next switch, 0 while frames come
+static uint32_t ws85_sync_gap = WS85_SYNC_FIRST_MS;
+static int ws85_errorcount = 0;
+
+void ws85_baud_sync_after_power_on(){
+  ws85_errorcount = 0;
+  ws85_sync_gap = WS85_SYNC_FIRST_MS;
+  ws85_sync_due = time() + WS85_BOOT_MS;
+  if(!ws85_sync_due){ ws85_sync_due = 1; }
+}
+
 // read UART and process input buffer, needs to be called periodically until new block is complete (last_ws80_data = time())
 // RESP_COMPLETE 2: data complete
 // RESP_ERROR 1: error
 // RESP_OK 0: data ok, continue
 int read_ws85_uart(){
   static uint32_t serial_wait = 500;
-  static int errorcount = 0;
   //uint32_t micros_start = micros();
 
   ws85uart.lastByte = micros();
@@ -946,19 +1015,28 @@ int read_ws85_uart(){
       sensor.last_data = time();
 
       //log_i("WS85_UART data ok\r\n");
-      errorcount = 0;
+      ws85_errorcount = 0;
+      ws85_sync_due = 0;
+      ws85_sync_gap = WS85_SYNC_FIRST_MS;
       return RESP_COMPLETE;
     }
   }
-  errorcount++;
-  if(errorcount == 20){ // try a single baud resync after repeated failed reads
+  ws85_errorcount++;
+  if(!ws85_sync_due){
+    ws85_sync_due = time() + ws85_sync_gap;
+    if(!ws85_sync_due){ ws85_sync_due = 1; }
+  }
+  if(time_reached(ws85_sync_due)){
     log_w("Trying WS85 baud sync\r\n");
     ws85uart.set_baud_115200();
+    ws85_sync_due = time() + ws85_sync_gap;
+    if(!ws85_sync_due){ ws85_sync_due = 1; }
+    ws85_sync_gap = ws85_sync_gap * 2u > WS85_SYNC_MAX_MS ? WS85_SYNC_MAX_MS : ws85_sync_gap * 2u;
   }
-  if(errorcount == 1000){
+  if(ws85_errorcount == 1000){
     log_w("WS85: no valid frame in 1000 reads\r\n");
   }
-  if(errorcount > 1000){
+  if(ws85_errorcount > 1000){
     led_error(1);
   }
     //led_error(0);
